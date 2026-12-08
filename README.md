@@ -1,6 +1,6 @@
 # 网络故障排查（Network Doctor）
 
-Windows 上的网络 / 直播 / 音视频环境故障排查与**真执行**修复工具。单文件 exe，拷走即用。
+到 [Releases](../../releases) 下载 `NetworkDoctor-v1.9.6.exe`，双击即用。
 
 当前版本：**v1.9.6**
 
