@@ -1,10 +1,10 @@
-{
-  "version": "1.9.6",
+﻿{
+  "version": "1.9.9",
   "date": "2026-12-08",
-  "notes": "发布配置修正：热更新地址由 Y599580 迁到 fly0130/network-doctor（功能与界面与 v1.9.5 一致，仅改发布源与版本号）",
+  "notes": "声卡检测：通道表改为每 2 秒自动跟随设备变化，拔插耳机 / 换声卡 / 被别的软件抢走默认设备都会自己刷新并写出变化；三个 ⚠ 动作统一排到第 3 行",
   "ps1_file": "LiveDoctor.ps1",
-  "ps1_sha256": "a564c709ad428eed9da24a8688a90564ccda6202923fc121dafed9d71fb55f2e",
+  "ps1_sha256": "2679fcfd914bfb08b522f60892e820aa319f6481afdf4bb6cf83b3a6168d9de9",
   "exe_name": "网络故障排查.exe",
-  "exe_version": "1.9.6.0",
+  "exe_version": "1.9.9.0",
   "repo_url": "https://github.com/fly0130/network-doctor"
 }

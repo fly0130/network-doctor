@@ -17,7 +17,7 @@ elseif ($PSScriptRoot) { $Script:Root = $PSScriptRoot }
 else { $Script:Root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $Script:Root) { $Script:Root = (Get-Location).Path }
 # 版本号：改功能就往上加。只改文案/修小 bug 加第三位（1.0.0 → 1.0.1），加新功能加第二位（→ 1.1.0）。
-$Script:Version = '1.9.6'
+$Script:Version = '1.9.9'
 $Script:AppName = '网络故障排查'
 if ($env:LIVEDOCTOR_CLI -eq '1') { $Cli = $true }
 if ($env:LIVEDOCTOR_PANEL) { $Panel = $env:LIVEDOCTOR_PANEL }
@@ -3624,6 +3624,9 @@ function Show-MainWindow {
 
     # 组三：音频测试
     $gAudio = Add-NavGroup 'audio' '音频测试' 'audio'
+    $btnSndCheck = New-NavItem '声卡检测'
+    [void]$gAudio.Items.Add($btnSndCheck)
+    $btnSndCheck.Add_Click({ Show-SndView })
     $btnMicTest = New-NavItem '麦克风电平测试'
     [void]$gAudio.Items.Add($btnMicTest)
     $btnSpkTest = New-NavItem '系统声音测试'
@@ -4726,6 +4729,7 @@ public class LdClip2 {
 
     function Show-FixView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -5457,6 +5461,965 @@ public class LdClip2 {
         if ($printOut.TextLength -eq 0) { Show-PrintIntro }
         $printOut.SelectionStart = 0
         $printOut.ScrollToCaret()
+    }
+
+    # ===== 声卡检测与通道对齐（v1.9.7）：查输出/输入通道指向与格式，真改默认设备与端点格式 =====
+    # 注：MMDevices 的端点属性键归 SYSTEM 所有，管理员也写不进（实测拒绝访问），
+    # 所以这里全部走 AudioEndpointBuilder 的 COM 接口（IPolicyConfig / IMMDeviceEnumerator），
+    # 读写都由 audiosrv 代做，不需要注册表写权限。
+    if (-not ('ND.AudioProbe' -as [type])) {
+        $sndSrc = @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace ND {
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] public class MMDevEnum { }
+
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMMDevice {
+    [PreserveSig] int Activate(IntPtr iid, int ctx, IntPtr pars, out IntPtr iface);
+    [PreserveSig] int OpenPropertyStore(int access, out IntPtr store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    [PreserveSig] int GetState(out int state);
+}
+
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IMMDevEnum {
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr coll);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev);
+    [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice dev);
+}
+
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] public class CPolicyClient { }
+
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IPolicyCfg {
+    [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, out IntPtr pp);
+    [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int def, out IntPtr pp);
+    [PreserveSig] int ResetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id);
+    [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr ep, IntPtr mix);
+    [PreserveSig] int GetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, int def, out long a, out long b);
+    [PreserveSig] int SetProcessingPeriod([MarshalAs(UnmanagedType.LPWStr)] string id, ref long p);
+    [PreserveSig] int GetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, out int m);
+    [PreserveSig] int SetShareMode([MarshalAs(UnmanagedType.LPWStr)] string id, ref int m);
+    [PreserveSig] int GetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr k, IntPtr v);
+    [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr k, IntPtr v);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int vis);
+}
+
+public static class AudioProbe {
+    public static string DefaultId(int flow, int role) {
+        try {
+            IMMDevEnum e = (IMMDevEnum)new MMDevEnum();
+            IMMDevice d = null;
+            int hr = e.GetDefaultAudioEndpoint(flow, role, out d);
+            if (hr != 0 || d == null) return "";
+            string id = null;
+            if (d.GetId(out id) != 0) return "";
+            return id == null ? "" : id;
+        } catch { return ""; }
+    }
+
+    public static int DefaultState(int flow, int role) {
+        try {
+            IMMDevEnum e = (IMMDevEnum)new MMDevEnum();
+            IMMDevice d = null;
+            if (e.GetDefaultAudioEndpoint(flow, role, out d) != 0 || d == null) return -1;
+            int st = -1;
+            d.GetState(out st);
+            return st;
+        } catch { return -1; }
+    }
+
+    public static string SetDefault(string id, int role) {
+        try {
+            IPolicyCfg p = (IPolicyCfg)new CPolicyClient();
+            int hr = p.SetDefaultEndpoint(id, role);
+            return "0x" + hr.ToString("X8");
+        } catch (Exception ex) { return "EX:" + ex.Message; }
+    }
+
+    public static string ResetFormat(string id) {
+        try {
+            IPolicyCfg p = (IPolicyCfg)new CPolicyClient();
+            int hr = p.ResetDeviceFormat(id);
+            return "0x" + hr.ToString("X8");
+        } catch (Exception ex) { return "EX:" + ex.Message; }
+    }
+
+    public static string GetFormat(string id) {
+        try {
+            IPolicyCfg p = (IPolicyCfg)new CPolicyClient();
+            IntPtr q = IntPtr.Zero;
+            int hr = p.GetDeviceFormat(id, 0, out q);
+            if (hr != 0) return "";
+            short ch = Marshal.ReadInt16(q, 2);
+            int rate = Marshal.ReadInt32(q, 4);
+            short bits = Marshal.ReadInt16(q, 14);
+            Marshal.FreeCoTaskMem(q);
+            return ch + "|" + rate + "|" + bits;
+        } catch { return ""; }
+    }
+}
+}
+'@
+        Add-Type -TypeDefinition $sndSrc -Language CSharp
+    }
+
+    $panelSnd = New-Object System.Windows.Forms.Panel
+    $panelSnd.Dock = 'Fill'
+    $panelSnd.BackColor = $bgColor
+    $panelSnd.Visible = $false
+    $form.Controls.Add($panelSnd)
+    $form.Controls.SetChildIndex($panelSnd, 0)
+
+    $sndStack = New-Object System.Windows.Forms.TableLayoutPanel
+    $sndStack.Dock = 'Fill'
+    $sndStack.ColumnCount = 1
+    $sndStack.RowCount = 5
+    $sndStack.BackColor = $bgColor
+    [void]$sndStack.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 80)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 208)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 200)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50)))
+    $panelSnd.Controls.Add($sndStack)
+
+    $sndTop = New-Object System.Windows.Forms.Panel
+    $sndTop.Dock = 'Fill'
+    $sndTop.BackColor = $cardColor
+    $sndStack.Controls.Add($sndTop, 0, 0)
+
+    $sndTitle = New-Object System.Windows.Forms.Label
+    $sndTitle.Text = '声卡检测　·　查输出/输入通道是不是指对了，格式是不是一致'
+    $sndTitle.Location = New-Object System.Drawing.Point(16, 8)
+    $sndTitle.AutoSize = $true
+    $sndTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+    $sndTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $sndTop.Controls.Add($sndTitle)
+
+    $sndSub = New-Object System.Windows.Forms.Label
+    $sndSub.Text = '直播没声音、只有一边声道、麦克风进不去，多半是默认设备指错或端点格式被改乱了'
+    $sndSub.Location = New-Object System.Drawing.Point(17, 36)
+    $sndSub.AutoSize = $true
+    $sndSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $sndSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $sndTop.Controls.Add($sndSub)
+
+    $sndAdminTip = New-Object System.Windows.Forms.Label
+    if ($Script:IsAdmin) {
+        $sndAdminTip.Text = '当前：管理员权限 ✓ 改默认设备和重置格式都能执行'
+        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+    } else {
+        $sndAdminTip.Text = '当前：普通权限 ✗ 修复动作跑不了，先点左下「以管理员重启」'
+        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+    }
+    $sndAdminTip.Location = New-Object System.Drawing.Point(17, 58)
+    $sndAdminTip.AutoSize = $true
+    $sndAdminTip.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $sndTop.Controls.Add($sndAdminTip)
+
+    $sndLiveTip = New-Object System.Windows.Forms.Label
+    $sndLiveTip.Text = '· 自动跟随设备变化（2 秒一轮）：拔插耳机、换声卡后列表自己刷新'
+    $sndLiveTip.Location = New-Object System.Drawing.Point(400, 58)
+    $sndLiveTip.AutoSize = $true
+    $sndLiveTip.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $sndTop.Controls.Add($sndLiveTip)
+
+    $sndList = New-Object System.Windows.Forms.ListView
+    $sndList.Dock = 'Fill'
+    $sndList.View = 'Details'
+    $sndList.FullRowSelect = $true
+    $sndList.GridLines = $true
+    $sndList.HeaderStyle = 'Nonclickable'
+    $sndList.MultiSelect = $false
+    $sndList.BorderStyle = 'None'
+    $sndList.BackColor = $cardColor
+    $sndList.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $sndList.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    [void]$sndList.Columns.Add('方向', 56)
+    [void]$sndList.Columns.Add('通道设备', 200)
+    [void]$sndList.Columns.Add('型号 / 设备', 168)
+    [void]$sndList.Columns.Add('连接', 62)
+    [void]$sndList.Columns.Add('状态', 78)
+    [void]$sndList.Columns.Add('声道', 52)
+    [void]$sndList.Columns.Add('采样率', 76)
+    [void]$sndList.Columns.Add('位深', 52)
+    [void]$sndList.Columns.Add('默认', 54)
+    $sndWrap = New-Object System.Windows.Forms.Panel
+    $sndWrap.Dock = 'Fill'
+    $sndWrap.BackColor = $cardColor
+    $sndWrap.Padding = New-Object System.Windows.Forms.Padding(14, 6, 14, 0)
+    $sndWrap.Controls.Add($sndList)
+    $sndStack.Controls.Add($sndWrap, 0, 1)
+
+    $sndGrid = New-Object System.Windows.Forms.TableLayoutPanel
+    $sndGrid.Dock = 'Fill'
+    $sndGrid.BackColor = $bgColor
+    $sndGrid.Padding = New-Object System.Windows.Forms.Padding(12, 6, 12, 4)
+    $sndGrid.ColumnCount = 6
+    $sndGrid.RowCount = 3
+    for ($ci = 0; $ci -lt 6; $ci++) { $sndGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 16.67))) | Out-Null }
+    for ($ri = 0; $ri -lt 3; $ri++) { $sndGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.3))) | Out-Null }
+    $sndStack.Controls.Add($sndGrid, 0, 2)
+
+    $sndOut = New-Object System.Windows.Forms.RichTextBox
+    $sndOut.Dock = 'Fill'
+    $sndOut.ReadOnly = $true
+    $sndOut.BorderStyle = 'None'
+    $sndOut.BackColor = $cardColor
+    $sndOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $sndOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+    $sndOut.WordWrap = $true
+    $sndOut.HideSelection = $false
+    $sndOut.ScrollBars = 'Vertical'
+    $sndOut.DetectUrls = $false
+    $sndWrap2 = New-Object System.Windows.Forms.Panel
+    $sndWrap2.Dock = 'Fill'
+    $sndWrap2.BackColor = $cardColor
+    $sndWrap2.Padding = New-Object System.Windows.Forms.Padding(14, 8, 14, 0)
+    $sndWrap2.Controls.Add($sndOut)
+    $sndStack.Controls.Add($sndWrap2, 0, 3)
+
+    $sndFoot = New-Object System.Windows.Forms.Panel
+    $sndFoot.Dock = 'Fill'
+    $sndFoot.BackColor = $cardColor
+    $sndStack.Controls.Add($sndFoot, 0, 4)
+
+    $Script:SndLogPath = Join-Path $env:TEMP 'LiveDoctor-声卡检测日志.txt'
+
+    function Snd-StateText {
+        param($State)
+        if ($null -eq $State) { return '未知' }
+        $v = [int]$State
+        if ($v -lt 0) { return '未知' }
+        switch ($v -band 0xF) {
+            1 { return '可用' }
+            2 { return '已禁用' }
+            4 { return '未连接' }
+            8 { return '未插线' }
+            default { return '未知' }
+        }
+    }
+
+    function Snd-NameOf {
+        param($Flow, $Guid)
+        try {
+            $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(('SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\' + $Flow + '\' + $Guid + '\Properties'))
+            if (-not $k) { return '' }
+            $n = [string]$k.GetValue('{a45c254e-df1c-4efd-8020-67d146a850e0},2')
+            $k.Close()
+            if ($null -eq $n) { return '' }
+            return $n
+        } catch { return '' }
+    }
+
+    function Snd-DevOf {
+        param($Flow, $Guid)
+        $dev = ''; $bus = ''; $usb = ''
+        try {
+            $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(('SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\' + $Flow + '\' + $Guid + '\Properties'))
+            if ($k) {
+                $d = [string]$k.GetValue('{b3f8fa53-0004-438e-9003-51a46e139bfc},6')
+                $b = [string]$k.GetValue('{a45c254e-df1c-4efd-8020-67d146a850e0},24')
+                $inst = [string]$k.GetValue('{b3f8fa53-0004-438e-9003-51a46e139bfc},2')
+                $k.Close()
+                if ($d) { $dev = $d.Trim() }
+                if ($b) { $bus = $b.Trim() }
+                if ($inst -match 'VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})') { $usb = ($Matches[1] + ':' + $Matches[2]).ToUpper() }
+            }
+        } catch { }
+        return @{ Dev = $dev; Bus = $bus; Usb = $usb }
+    }
+
+    function Snd-BusText {
+        param($Bus)
+        $b = [string]$Bus
+        if ($b -eq '') { return '—' }
+        if ($b -match '^USB') { return 'USB' }
+        if ($b -match 'BTH|BLUETOOTH') { return '蓝牙' }
+        if ($b -match 'HDAUDIO') { return '板载' }
+        if ($b -match '^PCI') { return '板载' }
+        if ($b -match '^SWD|^ROOT|VIRTUAL') { return '虚拟' }
+        return $b
+    }
+
+    function Snd-RegFormat {
+        param($Flow, $Guid)
+        try {
+            $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(('SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\' + $Flow + '\' + $Guid + '\Properties'))
+            if (-not $k) { return $null }
+            $b = $k.GetValue('{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0')
+            $k.Close()
+            if (-not $b -or $b.Length -lt 26) { return $null }
+            return @{ Ch = [int][BitConverter]::ToInt16($b, 10); Rate = [int][BitConverter]::ToInt32($b, 12); Bits = [int][BitConverter]::ToInt16($b, 22) }
+        } catch { return $null }
+    }
+
+    function Get-SndEndpoints {
+        $rows = New-Object System.Collections.ArrayList
+        $defs = @{}
+        foreach ($fo in @(@('Render', 0, '输出', '{0.0.0.00000000}.'), @('Capture', 1, '输入', '{0.0.1.00000000}.'))) {
+            $d0 = [ND.AudioProbe]::DefaultId([int]$fo[1], 0)
+            if ($d0 -ne '') { $defs[$fo[0]] = $d0 }
+        }
+        foreach ($fo in @(@('Render', 0, '输出', '{0.0.0.00000000}.'), @('Capture', 1, '输入', '{0.0.1.00000000}.'))) {
+            $root = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\' + $fo[0]
+            try { $keys = @(Get-ChildItem -LiteralPath $root -ErrorAction Stop) } catch { $keys = @() }
+            foreach ($kk in $keys) {
+                $gid = $kk.PSChildName
+                $st = -1
+                try { $st = [int](Get-ItemProperty -LiteralPath $kk.PSPath -Name DeviceState -ErrorAction Stop).DeviceState } catch { $st = -1 }
+                $id = [string]$fo[3] + $gid
+                $nm = Snd-NameOf $fo[0] $gid
+                $dv = Snd-DevOf $fo[0] $gid
+                $f = $null
+                $raw = [ND.AudioProbe]::GetFormat($id)
+                if ($raw -ne '') {
+                    $p = $raw.Split('|')
+                    $f = @{ Ch = [int]$p[0]; Rate = [int]$p[1]; Bits = [int]$p[2] }
+                } else {
+                    $f = Snd-RegFormat $fo[0] $gid
+                }
+                $isDef = ($defs.ContainsKey($fo[0]) -and $defs[$fo[0]] -eq $id)
+                $ch = 0; $rate = 0; $bits = 0
+                if ($f) { $ch = [int]$f.Ch; $rate = [int]$f.Rate; $bits = [int]$f.Bits }
+                [void]$rows.Add([pscustomobject]@{
+                        Flow = $fo[0]; Dir = $fo[2]; Guid = $gid; Id = $id; Name = $nm; State = $st
+                        Dev = $dv.Dev; Bus = $dv.Bus; Usb = $dv.Usb
+                        Ch = $ch; Rate = $rate; Bits = $bits; IsDefault = $isDef
+                    })
+            }
+        }
+        return @($rows)
+    }
+
+    function Format-SndFmt {
+        param($Row)
+        if ($null -eq $Row) { return '（读不到）' }
+        if ([int]$Row.Ch -le 0) { return '（无格式）' }
+        return ([string]$Row.Ch + '声道/' + [string]$Row.Rate + 'Hz/' + [string]$Row.Bits + 'bit')
+    }
+
+    function Snd-FitCols {
+        try {
+            $w = [int]$sndList.ClientSize.Width
+            if ($w -lt 400) { return }
+            $fixed = 56 + 62 + 78 + 52 + 76 + 52 + 54
+            $left = $w - $fixed - 6
+            if ($left -lt 260) { $left = 260 }
+            $w1 = [int]($left * 0.55)
+            $sndList.Columns[1].Width = $w1
+            $sndList.Columns[2].Width = $left - $w1
+        } catch { }
+    }
+
+    function Snd-SigOf {
+        param($Rows)
+        if ($null -eq $Rows) { return '' }
+        $parts = New-Object System.Collections.ArrayList
+        foreach ($r in $Rows) {
+            [void]$parts.Add(([string]$r.Id + '|' + [string]$r.State + '|' + [string]$r.Ch + '|' + [string]$r.Rate + '|' + [string]$r.Bits + '|' + [string]$r.IsDefault))
+        }
+        return ($parts -join ';')
+    }
+
+    function Refresh-SndList {
+        param($Rows)
+        $selId = ''
+        $top = -1
+        try {
+            if ($sndList.SelectedItems.Count -gt 0) { $selId = [string]$sndList.SelectedItems[0].Tag }
+            if ($sndList.Items.Count -gt 0) { $top = $sndList.TopItem.Index }
+        } catch { }
+        if ($null -ne $Rows) { $rows = @($Rows) } else { $rows = @(Get-SndEndpoints) }
+        $Script:SndRows = $rows
+        $Script:SndSig = Snd-SigOf $rows
+        $sndList.BeginUpdate()
+        $sndList.Items.Clear()
+        foreach ($r in $rows) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$r.Dir)
+            if ($r.Name -ne '') { [void]$it.SubItems.Add([string]$r.Name) } else { [void]$it.SubItems.Add('（未命名）') }
+            if ([string]$r.Dev -ne '') { [void]$it.SubItems.Add([string]$r.Dev) } else { [void]$it.SubItems.Add('（未识别型号）') }
+            $bt = Snd-BusText $r.Bus
+            if ([string]$r.Usb -ne '') { $bt = $bt + ' ' + $r.Usb }
+            [void]$it.SubItems.Add($bt)
+            [void]$it.SubItems.Add((Snd-StateText $r.State))
+            if ([int]$r.Ch -gt 0) { [void]$it.SubItems.Add([string]$r.Ch) } else { [void]$it.SubItems.Add('-') }
+            if ([int]$r.Rate -gt 0) { [void]$it.SubItems.Add([string]$r.Rate) } else { [void]$it.SubItems.Add('-') }
+            if ([int]$r.Bits -gt 0) { [void]$it.SubItems.Add([string]$r.Bits) } else { [void]$it.SubItems.Add('-') }
+            if ($r.IsDefault) { [void]$it.SubItems.Add('默认') } else { [void]$it.SubItems.Add('') }
+            if ($r.IsDefault -and [int]$r.State -ne 1) { $it.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40) }
+            elseif ([int]$r.State -eq 1 -and [int]$r.Ch -eq 1) { $it.ForeColor = [System.Drawing.Color]::FromArgb(176, 108, 8) }
+            $it.Tag = [string]$r.Id
+            [void]$sndList.Items.Add($it)
+            if ($selId -ne '' -and [string]$r.Id -eq $selId) { $it.Selected = $true }
+        }
+        $sndList.EndUpdate()
+        Snd-FitCols
+        try { if ($top -gt 0 -and $top -lt $sndList.Items.Count) { $sndList.EnsureVisible($top) } } catch { }
+        return $rows
+    }
+
+    function Add-SndText {
+        param($Text, $Color)
+        $p0 = $sndOut.TextLength
+        $sndOut.AppendText($Text)
+        if ($Color -ne $null) {
+            $sndOut.Select($p0, $Text.Length)
+            $sndOut.SelectionColor = $Color
+            $sndOut.SelectionLength = 0
+        }
+        $sndOut.SelectionStart = $sndOut.TextLength
+        $sndOut.ScrollToCaret()
+        try { [IO.File]::AppendAllText($Script:SndLogPath, $Text, (New-Object Text.UTF8Encoding($true))) } catch { }
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+
+    function Snd-BestOf {
+        param($Rows, $Flow)
+        $cand = @($Rows | Where-Object { $_.Flow -eq $Flow -and [int]$_.State -eq 1 })
+        if ($cand.Count -eq 0) { return $null }
+        $sorted = @($cand | Sort-Object -Property @{ Expression = { if ($_.Name -match '耳机|Headphone|扬声器|Speaker') { 0 } else { 1 } } }, @{ Expression = { [int]$_.Rate }; Descending = $true })
+        return $sorted[0]
+    }
+
+    function Invoke-SndAlignDefault {
+        param($Flow, $Label)
+        $out = @()
+        $rows = @(Get-SndEndpoints)
+        $cur = @($rows | Where-Object { $_.Flow -eq $Flow -and $_.IsDefault })
+        if ($cur.Count -gt 0) {
+            $out += ('回读：当前默认' + $Label + ' = ' + $cur[0].Name + '（' + (Snd-StateText $cur[0].State) + '，' + (Format-SndFmt $cur[0]) + '）')
+        } else {
+            $out += ('回读：当前默认' + $Label + ' = 读不到（系统里可能没有任何' + $Label + '通道）')
+        }
+        if ($cur.Count -gt 0 -and [int]$cur[0].State -eq 1) {
+            $out += ('结论：默认' + $Label + '已经指着正在用的设备，不需要改。若直播软件里还是不对，去软件里单独选设备')
+            return @($out)
+        }
+        $best = Snd-BestOf $rows $Flow
+        if ($null -eq $best) {
+            $out += ('结论：没有任何可用的' + $Label + '设备（全部是未插线/未连接/已禁用）。先把线插上、或在设备管理器「音频输入和输出」里启用，再点一次')
+            return @($out)
+        }
+        $out += ('准备把默认' + $Label + '切到：' + $best.Name + '（' + (Format-SndFmt $best) + '）')
+        $fail = 0
+        foreach ($role in @(0, 1, 2)) {
+            $hr = [ND.AudioProbe]::SetDefault($best.Id, [int]$role)
+            if ($hr -ne '0x00000000') { $fail++; $out += ('    role' + $role + ' 设置失败：' + $hr) }
+        }
+        Start-Sleep -Milliseconds 700
+        $after = @(Get-SndEndpoints | Where-Object { $_.Flow -eq $Flow -and $_.IsDefault })
+        if ($after.Count -gt 0 -and $after[0].Guid -eq $best.Guid) {
+            $out += ('结论：默认' + $Label + '已切到 ' + $best.Name + '（' + (Snd-StateText $after[0].State) + '），回读一致 ✓')
+        } else {
+            $nm = '（空）'
+            if ($after.Count -gt 0) { $nm = $after[0].Name }
+            $out += ('结论：切换没生效，当前默认仍是 ' + $nm + '。' + $(if ($fail -gt 0) { '多半是被系统策略或第三方音频软件锁定了' } else { '可再点一次，或重启电脑后重试' }))
+        }
+        return @($out)
+    }
+
+    $Script:SndTools = [ordered]@{
+        'sndscan'  = @{ Name = '声卡体检'; Admin = $false; Danger = $false
+            Hint = '只读：枚举全部输出/输入通道 + 默认设备 + 声道/采样率/位深 + 音频服务，给出结论'
+            Run = {
+                $out = @()
+                $rows = @(Refresh-SndList)
+                $oAct = @($rows | Where-Object { $_.Flow -eq 'Render' -and [int]$_.State -eq 1 })
+                $iAct = @($rows | Where-Object { $_.Flow -eq 'Capture' -and [int]$_.State -eq 1 })
+                $oAll = @($rows | Where-Object { $_.Flow -eq 'Render' })
+                $iAll = @($rows | Where-Object { $_.Flow -eq 'Capture' })
+                $out += ('扫描完成：输出通道 ' + $oAll.Count + ' 个（可用 ' + $oAct.Count + '），输入通道 ' + $iAll.Count + ' 个（可用 ' + $iAct.Count + '）')
+
+                $sd = @()
+                try { $sd = @(Get-CimInstance Win32_SoundDevice -ErrorAction Stop) } catch { }
+                if ($sd.Count -gt 0) {
+                    $okCnt = @($sd | Where-Object { [int]$_.ConfigManagerErrorCode -eq 0 }).Count
+                    $out += ('声卡硬件：' + $sd.Count + ' 个，其中 ' + $okCnt + ' 个状态正常（错误码 0）')
+                    foreach ($d in $sd) { if ([int]$d.ConfigManagerErrorCode -ne 0) { $out += ('   ✗ ' + $d.Name + ' 错误码 ' + $d.ConfigManagerErrorCode) } }
+                } else {
+                    $out += '声卡硬件：读不到 Win32_SoundDevice（设备管理器可能整体异常）'
+                }
+
+                $svcOk = $true
+                foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv', 'RpcSs')) {
+                    $s = $null
+                    try { $s = Get-Service -Name $sn -ErrorAction Stop } catch { }
+                    if ($s) {
+                        $out += ('音频服务 ' + $sn + ' = ' + $s.Status + ' / ' + $s.StartType)
+                        if ($s.Status -ne 'Running') { $svcOk = $false }
+                    } else {
+                        $out += ('音频服务 ' + $sn + ' = 不存在')
+                        $svcOk = $false
+                    }
+                }
+
+                foreach ($pair in @(@('Render', '输出'), @('Capture', '输入'))) {
+                    $d = @($rows | Where-Object { $_.Flow -eq $pair[0] -and $_.IsDefault })
+                    if ($d.Count -gt 0) {
+                        $flag = '✗ 默认设备状态不正常'
+                        if ([int]$d[0].State -eq 1) { $flag = '✓ 可用' }
+                        $out += ('默认' + $pair[1] + '：' + $d[0].Name + '（' + (Format-SndFmt $d[0]) + '）' + $flag)
+                    } else {
+                        $out += ('默认' + $pair[1] + '：读不到')
+                    }
+                }
+
+                $ro = 0; $ri = 0
+                $do = @($rows | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefault })
+                $di = @($rows | Where-Object { $_.Flow -eq 'Capture' -and $_.IsDefault })
+                if ($do.Count -gt 0) { $ro = [int]$do[0].Rate }
+                if ($di.Count -gt 0) { $ri = [int]$di[0].Rate }
+                if ($ro -gt 0 -and $ri -gt 0) {
+                    if ($ro -eq $ri) {
+                        $out += ('采样率一致性：输出 ' + $ro + 'Hz / 输入 ' + $ri + 'Hz，一致 ✓')
+                    } else {
+                        $out += ('采样率一致性：输出 ' + $ro + 'Hz / 输入 ' + $ri + 'Hz，不一致 ✗（直播混音容易爆音或没声，点「重置端点格式」让两边都回到设备默认，归一后再看）')
+                    }
+                }
+
+                $devs = @{}
+                foreach ($r in $rows) {
+                    $key = [string]$r.Dev
+                    if ($key -eq '') { $key = '（未识别型号）' }
+                    if (-not $devs.ContainsKey($key)) {
+                        $devs[$key] = @{ Bus = (Snd-BusText $r.Bus); Usb = [string]$r.Usb; O = 0; OAct = 0; I = 0; IAct = 0 }
+                    }
+                    if ($r.Flow -eq 'Render') {
+                        $devs[$key]['O'] = $devs[$key]['O'] + 1
+                        if ([int]$r.State -eq 1) { $devs[$key]['OAct'] = $devs[$key]['OAct'] + 1 }
+                    } else {
+                        $devs[$key]['I'] = $devs[$key]['I'] + 1
+                        if ([int]$r.State -eq 1) { $devs[$key]['IAct'] = $devs[$key]['IAct'] + 1 }
+                    }
+                }
+                $out += ('识别到的音频设备：' + $devs.Count + ' 个（型号与连接方式是系统自己报的，装了什么声卡、什么耳机就写什么）')
+                foreach ($kk in @($devs.Keys | Sort-Object)) {
+                    $v = $devs[$kk]
+                    $ln = '   · ' + $kk + '（' + $v.Bus
+                    if ([string]$v.Usb -ne '') { $ln = $ln + ' ' + $v.Usb }
+                    $ln = $ln + '）'
+                    $sg = @()
+                    if ($v.O -gt 0) { $sg += ('输出 ' + $v.OAct + '/' + $v.O + ' 可用') }
+                    if ($v.I -gt 0) { $sg += ('输入 ' + $v.IAct + '/' + $v.I + ' 可用') }
+                    $out += ($ln + '：' + ($sg -join '，'))
+                }
+
+                $single = @($rows | Where-Object { [int]$_.State -eq 1 -and [int]$_.Ch -eq 1 })
+                if ($single.Count -gt 0) {
+                    $out += ('单声道通道：' + $single.Count + ' 个（' + (($single | ForEach-Object { $_.Name }) -join '、') + '）—— 立体声设备被当单声道用，会出现只有一边有声')
+                }
+                $dis = @($rows | Where-Object { [int]$_.State -eq 2 })
+                if ($dis.Count -gt 0) {
+                    $out += ('已禁用的通道：' + $dis.Count + ' 个（' + (($dis | ForEach-Object { $_.Name }) -join '、') + '）—— 点「一键修好声卡通道」会把它们启用')
+                }
+
+                $bad = 0
+                if ($do.Count -eq 0 -or [int]$do[0].State -ne 1) { $bad++ }
+                if ($di.Count -eq 0 -or [int]$di[0].State -ne 1) { $bad++ }
+                if (-not $svcOk) { $bad++ }
+                if ($oAct.Count -eq 0) { $bad++ }
+                if ($ro -gt 0 -and $ri -gt 0 -and $ro -ne $ri) { $bad++ }
+                if ($bad -eq 0) {
+                    $out += '结论：默认输出/输入都指着可用设备，音频服务全部在跑，通道格式一致，这一块没毛病'
+                    if ($single.Count -gt 0) { $out += ('　　补充：上面标橙的 ' + $single.Count + ' 个单声道通道是设备自身的默认格式（不是被改坏的），只要默认设备不是它们就不影响直播') }
+                } else {
+                    $out += ('结论：发现 ' + $bad + ' 处需要处理，按上面的提示点对应按钮；改完再点一次「声卡体检」复核')
+                }
+                return @($out)
+            } }
+
+        'sndefout' = @{ Name = '对齐默认输出'; Admin = $true; Danger = $false
+            Hint = '把系统默认输出设备切到真正能出声的那个通道（优先名字带耳机/扬声器的可用设备），切完回读确认'
+            Run = { return @(Invoke-SndAlignDefault 'Render' '输出') } }
+
+        'sndefin'  = @{ Name = '对齐默认输入'; Admin = $true; Danger = $false
+            Hint = '把系统默认录音设备切到真正能进声音的那个通道，切完回读确认'
+            Run = { return @(Invoke-SndAlignDefault 'Capture' '输入') } }
+
+        'sndreset' = @{ Name = '重置端点格式'; Admin = $true; Danger = $true
+            Hint = '把每个可用通道的采样率/声道数重置为设备出厂默认值（不猜格式，硬件不支持的目标格式会被系统拒绝，所以这里用系统自己的默认值）'
+            Run = {
+                $out = @()
+                $rows = @(Get-SndEndpoints)
+                $act = @($rows | Where-Object { [int]$_.State -eq 1 })
+                if ($act.Count -eq 0) {
+                    $out += '结论：没有可用的通道（全部未插线/未连接/已禁用），先处理设备本身'
+                    return @($out)
+                }
+                $out += ('准备重置 ' + $act.Count + ' 个可用通道的格式为设备默认值')
+                $chg = 0
+                foreach ($r in $act) {
+                    $before = Format-SndFmt $r
+                    $hr = [ND.AudioProbe]::ResetFormat($r.Id)
+                    Start-Sleep -Milliseconds 200
+                    $raw = [ND.AudioProbe]::GetFormat($r.Id)
+                    $after = '（读不到）'
+                    if ($raw -ne '') {
+                        $p = $raw.Split('|')
+                        $after = ([string]$p[0] + '声道/' + [string]$p[1] + 'Hz/' + [string]$p[2] + 'bit')
+                    }
+                    if ($hr -ne '0x00000000') {
+                        $out += ('   ✗ ' + $r.Dir + '　' + $r.Name + '：重置失败 ' + $hr)
+                    } else {
+                        if ($before -ne $after) { $chg++ }
+                        $out += ('   ✓ ' + $r.Dir + '　' + $r.Name + '：' + $before + ' → ' + $after)
+                    }
+                }
+                if ($chg -eq 0) {
+                    $out += '结论：所有通道本来就是设备默认格式，没发生变化'
+                } else {
+                    $out += ('结论：' + $chg + ' 个通道的格式已被改回设备默认值，回读确认生效')
+                }
+                return @($out)
+            } }
+
+        'sndsvc'   = @{ Name = '重启音频服务'; Admin = $true; Danger = $false
+            Hint = '依次重启 AudioEndpointBuilder（端点构建器）和 Audiosrv（音频服务），让设备列表和格式改动立刻生效'
+            Run = {
+                $out = @()
+                foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+                    $s = $null
+                    try { $s = Get-Service -Name $sn -ErrorAction Stop } catch { }
+                    if (-not $s) { $out += ('✗ 服务 ' + $sn + ' 不存在，系统音频组件可能缺失'); continue }
+                    $out += ('服务 ' + $sn + ' 原状态 = ' + $s.Status + ' / ' + $s.StartType)
+                    try {
+                        if ($s.StartType -ne 'Automatic') { Set-Service -Name $sn -StartupType Automatic -ErrorAction Stop }
+                        Restart-Service -Name $sn -Force -ErrorAction Stop
+                        Start-Sleep -Milliseconds 500
+                    } catch {
+                        $out += ('   ✗ 重启失败：' + $_.Exception.Message)
+                        continue
+                    }
+                    $n = Get-Service -Name $sn
+                    $out += ('   现在状态 = ' + $n.Status + ' / ' + $n.StartType)
+                }
+                Start-Sleep -Milliseconds 800
+                $rows = @(Refresh-SndList)
+                $o = @($rows | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefault })
+                $i = @($rows | Where-Object { $_.Flow -eq 'Capture' -and $_.IsDefault })
+                $on = '（空）'; if ($o.Count -gt 0) { $on = $o[0].Name + '（' + (Snd-StateText $o[0].State) + '）' }
+                $inn = '（空）'; if ($i.Count -gt 0) { $inn = $i[0].Name + '（' + (Snd-StateText $i[0].State) + '）' }
+                $out += ('回读：默认输出 ' + $on + '；默认输入 ' + $inn)
+                $allRun = $true
+                foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+                    $x = Get-Service -Name $sn -ErrorAction SilentlyContinue
+                    if (-not $x -or $x.Status -ne 'Running') { $allRun = $false }
+                }
+                if ($allRun) { $out += '结论：音频服务全部 Running，通道列表已重新枚举 ✓' } else { $out += '结论：有服务没起来，请重启电脑再看' }
+                return @($out)
+            } }
+
+        'sndall'   = @{ Name = '一键修好声卡通道'; Admin = $true; Danger = $true
+            Hint = '依次执行：启用被禁用的音频设备 → 重置所有可用通道格式 → 对齐默认输出 → 对齐默认输入 → 重启音频服务 → 全量回读'
+            Run = {
+                $out = @()
+                $out += '【1/5】启用被禁用的音频设备'
+                try {
+                    $r1 = Repair-AudioEndpoints
+                    $out += ('   ' + $r1)
+                } catch { $out += ('   ✗ 出错：' + $_.Exception.Message) }
+
+                $out += '【2/5】重置所有可用通道的格式'
+                $rows = @(Get-SndEndpoints)
+                $act = @($rows | Where-Object { [int]$_.State -eq 1 })
+                if ($act.Count -eq 0) {
+                    $out += '   没有可用通道，跳过'
+                } else {
+                    foreach ($r in $act) {
+                        $hr = [ND.AudioProbe]::ResetFormat($r.Id)
+                        $out += ('   ' + $r.Dir + '　' + $r.Name + '：' + $(if ($hr -eq '0x00000000') { '已重置为设备默认' } else { '重置失败 ' + $hr }))
+                    }
+                }
+
+                $out += '【3/5】对齐默认输出'
+                foreach ($l in @(Invoke-SndAlignDefault 'Render' '输出')) { $out += ('   ' + $l) }
+                $out += '【4/5】对齐默认输入'
+                foreach ($l in @(Invoke-SndAlignDefault 'Capture' '输入')) { $out += ('   ' + $l) }
+
+                $out += '【5/5】重启音频服务并全量回读'
+                foreach ($sn in @('AudioEndpointBuilder', 'Audiosrv')) {
+                    try { Restart-Service -Name $sn -Force -ErrorAction Stop } catch { }
+                }
+                Start-Sleep -Seconds 1
+                $rows2 = @(Refresh-SndList)
+                $oAct = @($rows2 | Where-Object { $_.Flow -eq 'Render' -and [int]$_.State -eq 1 })
+                $iAct = @($rows2 | Where-Object { $_.Flow -eq 'Capture' -and [int]$_.State -eq 1 })
+                $do2 = @($rows2 | Where-Object { $_.Flow -eq 'Render' -and $_.IsDefault })
+                $di2 = @($rows2 | Where-Object { $_.Flow -eq 'Capture' -and $_.IsDefault })
+                $out += ('   可用输出 ' + $oAct.Count + ' 个，可用输入 ' + $iAct.Count + ' 个')
+                if ($do2.Count -gt 0) { $out += ('   默认输出 = ' + $do2[0].Name + '（' + (Snd-StateText $do2[0].State) + '，' + (Format-SndFmt $do2[0]) + '）') }
+                if ($di2.Count -gt 0) { $out += ('   默认输入 = ' + $di2[0].Name + '（' + (Snd-StateText $di2[0].State) + '，' + (Format-SndFmt $di2[0]) + '）') }
+                $good = ($oAct.Count -gt 0 -and $iAct.Count -gt 0 -and $do2.Count -gt 0 -and [int]$do2[0].State -eq 1)
+                if ($good) {
+                    $out += '结论：输入输出通道已对齐到可用设备，格式回到设备默认，可以再点「声卡体检」复核'
+                } else {
+                    $out += '结论：还有通道没恢复，多半是硬件没插好或驱动异常，去设备管理器「音频输入和输出」看有没有叹号设备'
+                }
+                return @($out)
+            } }
+
+        'sndpick'  = @{ Name = '设为默认（选中）'; Admin = $true; Danger = $true
+            Hint = '把通道列表里选中的那一行设为系统默认（控制台/多媒体/通信三个角色一起设），设完回读确认'
+            Run = {
+                $out = @()
+                if ($sndList.SelectedIndices.Count -eq 0) {
+                    $out += '先在通道列表里点一行，再点这个按钮（点完会把它设成系统默认）'
+                    return @($out)
+                }
+                $idx = [int]$sndList.SelectedIndices[0]
+                if ($idx -lt 0 -or $idx -ge $Script:SndRows.Count) {
+                    $out += '选中的行已经过期，先点一次「声卡体检」刷新列表'
+                    return @($out)
+                }
+                $row = $Script:SndRows[$idx]
+                $out += ('选中：' + $row.Dir + '　' + $row.Name + '（' + (Snd-StateText $row.State) + '，' + (Format-SndFmt $row) + '）')
+                if ([int]$row.State -ne 1) { $out += '提示：这一行当前不是「可用」状态，设成默认后可能仍然出不了声' }
+                $fail = 0
+                foreach ($role in @(0, 1, 2)) {
+                    $hr = [ND.AudioProbe]::SetDefault($row.Id, [int]$role)
+                    if ($hr -ne '0x00000000') { $fail++; $out += ('    role' + $role + ' 设置失败：' + $hr) }
+                }
+                Start-Sleep -Milliseconds 700
+                $after = @(Get-SndEndpoints | Where-Object { $_.Flow -eq $row.Flow -and $_.IsDefault })
+                if ($after.Count -gt 0 -and $after[0].Guid -eq $row.Guid) {
+                    $out += ('结论：已把默认' + $row.Dir + '设为 ' + $row.Name + '，回读一致 ✓')
+                } elseif ($after.Count -gt 0) {
+                    if ([int]$row.State -ne 1) {
+                        $out += ('结论：没设上 —— 这一行是「' + (Snd-StateText $row.State) + '」，Windows 不接受不可用的设备当默认，系统自己退回了 ' + $after[0].Name + '。先把线插好或把设备启用，再设一次；也可以直接点「对齐默认输出」，它会帮你挑一个可用的')
+                    } else {
+                        $out += ('结论：没设上，当前默认还是 ' + $after[0].Name + '，可能是被第三方音频软件锁定了（声卡驱动的「自动切换设备」、虚拟声卡、直播软件的监听通道）')
+                    }
+                } else {
+                    $out += '结论：设完了但读不到默认设备，点「重启音频服务」后再看'
+                }
+                [void](Refresh-SndList)
+                return @($out)
+            } }
+
+        'sndopen'  = @{ Name = '打开声音设置'; Admin = $false; Danger = $false
+            Hint = '打开 Windows 自带的「声音」控制面板，用来核对本程序和系统里的默认设备是不是同一个'
+            Run = {
+                $out = @()
+                $ok = $false
+                try { Start-Process 'control' -ArgumentList 'mmsys.cpl,,0'; $ok = $true } catch { }
+                if (-not $ok) { try { Start-Process 'ms-settings:sound'; $ok = $true } catch { } }
+                if ($ok) { $out += '已打开 Windows 声音控制面板，在「播放」「录制」标签里能看到各个通道和系统默认设备' } else { $out += '打不开声音控制面板，可以手动按 Win+R 输入 mmsys.cpl' }
+                $out += '对照方法：这里标「默认」的那一行，应该和声音面板里打绿勾的设备是同一个'
+                return @($out)
+            } }
+    }
+
+    $Script:SndBtnMap = @{}
+    $si = 0
+    $sndTip = New-Object System.Windows.Forms.ToolTip
+    $sndTip.AutoPopDelay = 12000
+    $sndTip.InitialDelay = 200
+    $sorder = @('sndscan', 'sndefout', 'sndefin', 'sndsvc', 'sndopen', 'sndreset', 'sndpick', 'sndall')
+    if ($sorder.Count -ne @($Script:SndTools.Keys).Count -or @($sorder | Where-Object { -not $Script:SndTools.Contains($_) }).Count -gt 0) { $sorder = @($Script:SndTools.Keys) }
+    # 版面：只读/安全项占前两行，三个 ⚠ 危险项统一放在第 3 行并排（6 列网格，跨 2 列或 3 列）
+    $spos = @(
+        @{ C = 0; R = 0; S = 2 }, @{ C = 2; R = 0; S = 2 }, @{ C = 4; R = 0; S = 2 },
+        @{ C = 0; R = 1; S = 3 }, @{ C = 3; R = 1; S = 3 },
+        @{ C = 0; R = 2; S = 2 }, @{ C = 2; R = 2; S = 2 }, @{ C = 4; R = 2; S = 2 }
+    )
+    foreach ($skey in $sorder) {
+        $st = $Script:SndTools[$skey]
+        $scap = [string]$st.Name
+        if ($st.Danger) { $scap = $scap + '　⚠' }
+        $sb = New-Object System.Windows.Forms.Button
+        $sb.Text = $scap
+        $sb.Tag = $skey
+        $sb.Dock = 'Fill'
+        $sb.Margin = New-Object System.Windows.Forms.Padding(5, 4, 5, 4)
+        $sb.FlatStyle = 'Flat'
+        $sb.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $sb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+        $sb.FlatAppearance.BorderSize = 1
+        if ($st.Danger) {
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+        } else {
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+        }
+        $sndTip.SetToolTip($sb, ('实际执行：' + $st.Hint + $(if ($st.Admin) { '　（需要管理员）' } else { '' })))
+        $sb.Add_Click({ Invoke-SndTool ([string]$this.Tag) })
+        $Script:SndBtnMap[$skey] = $sb
+        if ($si -lt $spos.Count) {
+            $pp = $spos[$si]
+            $sndGrid.SetColumnSpan($sb, [int]$pp.S)
+            $sndGrid.Controls.Add($sb, [int]$pp.C, [int]$pp.R)
+        } else {
+            $sndGrid.SetColumnSpan($sb, 2)
+            $sndGrid.Controls.Add($sb, ((($si - $spos.Count) % 3) * 2), 2)
+        }
+        $si = $si + 1
+    }
+
+    function Invoke-SndTool {
+        param([string]$Key)
+        if (-not $Script:SndTools.Contains($Key)) { return }
+        $st = $Script:SndTools[$Key]
+        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
+        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        if ($st.Admin -and -not $Script:IsAdmin) {
+            Add-SndText ('✗ ' + $st.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
+            return
+        }
+        if ($st.Danger) {
+            $msg = '「' + $st.Name + '」会直接改动系统音频通道设置。' + [char]13 + [char]10 + [char]13 + [char]10 + '实际执行：' + $st.Hint + [char]13 + [char]10 + [char]13 + [char]10 + '确定现在执行吗？'
+            $r = [System.Windows.Forms.MessageBox]::Show($msg, '确认执行', 'YesNo', 'Warning', 'Button2')
+            if ($r -ne [System.Windows.Forms.DialogResult]::Yes) {
+                Add-SndText ('· 已取消：' + $st.Name + '（没有改任何东西）' + "`r`n`r`n") $C2
+                return
+            }
+        }
+        $sb = $Script:SndBtnMap[$Key]
+        $scap = [string]$sb.Text
+        $sb.Enabled = $false
+        $sb.Text = '执行中…'
+        $Script:SndBusy = $true
+        [System.Windows.Forms.Application]::DoEvents()
+        Add-SndText ('▶ ' + $st.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
+        Add-SndText ('   实际执行：' + $st.Hint + "`r`n") $C2
+        try {
+            $lines = @(& $st.Run)
+            foreach ($l in $lines) { Add-SndText ('   ' + [string]$l + "`r`n") $(if ([string]$l -match '^结论：') { $C3 } else { $null }) }
+        } catch {
+            Add-SndText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
+        } finally {
+            $sb.Enabled = $true
+            $sb.Text = $scap
+            $Script:SndBusy = $false
+        }
+        Add-SndText "`r`n"
+    }
+
+    $btnSndCopy = New-Object System.Windows.Forms.Button
+    $btnSndCopy.Text = '复制结果'
+    $btnSndCopy.Location = New-Object System.Drawing.Point(14, 9)
+    $btnSndCopy.Size = New-Object System.Drawing.Size(104, 32)
+    $btnSndCopy.FlatStyle = 'Flat'
+    $btnSndCopy.BackColor = $accent
+    $btnSndCopy.ForeColor = [System.Drawing.Color]::White
+    $btnSndCopy.FlatAppearance.BorderColor = $accent
+    $btnSndCopy.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnSndCopy.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnSndCopy.Add_Click({
+            try {
+                Set-TextSafe $sndOut.Text
+                $btnSndCopy.Text = '已复制'
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show('复制失败：' + $_.Exception.Message, '提示', 'OK', 'Warning') | Out-Null
+            }
+        })
+    $sndFoot.Controls.Add($btnSndCopy)
+
+    $btnSndClear = New-Object System.Windows.Forms.Button
+    $btnSndClear.Text = '清空输出'
+    $btnSndClear.Location = New-Object System.Drawing.Point(124, 9)
+    $btnSndClear.Size = New-Object System.Drawing.Size(96, 32)
+    $btnSndClear.FlatStyle = 'Flat'
+    $btnSndClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
+    $btnSndClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSndClear.FlatAppearance.BorderSize = 0
+    $btnSndClear.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnSndClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnSndClear.Add_Click({
+            $sndOut.Clear()
+            Show-SndIntro
+        })
+    $sndFoot.Controls.Add($btnSndClear)
+
+    $lblSndLog = New-Object System.Windows.Forms.Label
+    $lblSndLog.Text = '执行记录同时写入「LiveDoctor-声卡检测日志.txt」（在系统临时目录）'
+    $lblSndLog.Location = New-Object System.Drawing.Point(236, 17)
+    $lblSndLog.AutoSize = $true
+    $lblSndLog.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $lblSndLog.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $sndFoot.Controls.Add($lblSndLog)
+
+    # 自动跟随：每 2 秒比对一次端点签名（state / 声道 / 采样率 / 是否默认），有变化才重建列表，并保留选中行
+    $Script:SndBusy = $false
+    $sndTimer = New-Object System.Windows.Forms.Timer
+    $sndTimer.Interval = 2000
+    $sndTimer.Add_Tick({
+            if ($Script:SndBusy) { return }
+            try {
+                if (-not $panelSnd.Visible) { return }
+                if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }
+            } catch { return }
+            try {
+                $eps = @(Get-SndEndpoints)
+                $sig = Snd-SigOf $eps
+                if ($sig -eq $Script:SndSig) { return }
+                $old = @($Script:SndRows)
+                $oldIds = @($old | ForEach-Object { [string]$_.Id })
+                $newIds = @($eps | ForEach-Object { [string]$_.Id })
+                $addN = @($newIds | Where-Object { $oldIds -notcontains $_ }).Count
+                $delN = @($oldIds | Where-Object { $newIds -notcontains $_ }).Count
+                $chgN = 0
+                foreach ($e in $eps) {
+                    $pv = $old | Where-Object { [string]$_.Id -eq [string]$e.Id } | Select-Object -First 1
+                    if ($pv -and ([int]$pv.State -ne [int]$e.State -or [int]$pv.Ch -ne [int]$e.Ch -or [int]$pv.Rate -ne [int]$e.Rate -or [int]$pv.Bits -ne [int]$e.Bits -or [bool]$pv.IsDefault -ne [bool]$e.IsDefault)) { $chgN++ }
+                }
+                [void](Refresh-SndList -Rows $eps)
+                $pp = @()
+                if ($addN -gt 0) { $pp += ('新增 ' + $addN + ' 个') }
+                if ($delN -gt 0) { $pp += ('移除 ' + $delN + ' 个') }
+                if ($chgN -gt 0) { $pp += ('状态变化 ' + $chgN + ' 处') }
+                if ($pp.Count -eq 0) { $pp += '格式变化' }
+                $sndLiveTip.Text = ('· 设备有变化（' + ($pp -join '、') + '），已自动刷新 ' + (Get-Date).ToString('HH:mm:ss'))
+                $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+            } catch { }
+        })
+    try { $form.Add_FormClosed({ try { $sndTimer.Stop() } catch { } }) } catch { }
+    $sndTimer.Start()
+
+    function Show-SndIntro {
+        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
+        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        Add-SndText ('声卡检测：8 个按钮，2 个只读 + 6 个真执行，每个改完都立刻回读。' + "`r`n`r`n") $C1
+        Add-SndText ('  第 1 行　声卡体检（只读） / 对齐默认输出 / 对齐默认输入' + "`r`n") $C2
+        Add-SndText ('  第 2 行　重启音频服务 / 打开声音设置（只读）—— 两个各占半行' + "`r`n") $C2
+        Add-SndText ('  第 3 行　重置端点格式 ⚠ / 设为默认（选中）⚠ / 一键修好声卡通道 ⚠ —— 会动系统的都排在这一排' + "`r`n`r`n") $C2
+        Add-SndText ('  · 列表每 2 秒自动跟一次：拔插耳机、换声卡、被别的软件抢走默认设备，都不用再手点刷新；正在执行动作时自动暂停。' + "`r`n") $C2
+        Add-SndText ('  · 「对齐默认输出/输入」= 把系统的默认设备指到真正在用的那个通道（名字带耳机/扬声器的可用设备优先），' + "`r`n") $C2
+        Add-SndText ('    解决直播软件压根拿不到声音、或者声音去了 HDMI 却没去耳机。' + "`r`n") $C2
+        Add-SndText ('  · 「重置端点格式」= 把每个通道的采样率/声道数重置成设备出厂默认值。第三方软件把格式改成 1 声道 8kHz' + "`r`n") $C2
+        Add-SndText ('    这类怪值后会出现「只有一边有声」「一说话就卡」，「重置端点格式」就是把它拉回正常。' + "`r`n") $C2
+        Add-SndText ('  · 硬件不支持的格式系统会直接拒绝，所以这里不硬塞 48kHz，而是回到设备自己的默认值——这才是真正"跟电脑一致"。' + "`r`n") $C2
+        Add-SndText ('  · 建议顺序：先「声卡体检」看结论 → 按结论点修复 → 再「声卡体检」复核。' + "`r`n`r`n") $C2
+    }
+
+    function Show-SndView {
+        $split.Visible = $false
+        if ($panelSys.Visible) { $panelSys.Visible = $false }
+        if ($panelNet.Visible) { $panelNet.Visible = $false }
+        if ($panelDiag.Visible) { $panelDiag.Visible = $false }
+        if ($panelFix.Visible) { $panelFix.Visible = $false }
+        if ($panelUpd.Visible) { $panelUpd.Visible = $false }
+        if ($panelClean.Visible) { $panelClean.Visible = $false }
+        if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
+        $panelSnd.Visible = $true
+        $panelSnd.BringToFront()
+        Set-NavActive $btnSndCheck
+        if ($sndOut.TextLength -eq 0) { Show-SndIntro }
+        if ($sndList.Items.Count -eq 0) { try { [void](Refresh-SndList) } catch { } }
+        $sndOut.SelectionStart = 0
+        $sndOut.ScrollToCaret()
     }
 
     # ================= 系统清理（v1.9.3）：临时文件 + C 盘垃圾，全部真删 + 回读 =================
@@ -6278,6 +7241,7 @@ public class LdClip2 {
         if ($panelDiag.Visible) { $panelDiag.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7198,6 +8162,7 @@ public class LdClip2 {
         if ($panelDiag.Visible) { $panelDiag.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7636,6 +8601,7 @@ public class LdClip2 {
         if ($panelDiag.Visible) { $panelDiag.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7649,6 +8615,7 @@ public class LdClip2 {
 
     function Show-DiagView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7679,6 +8646,7 @@ public class LdClip2 {
     # 四块视图互斥显示：体检列表 / 本机配置 / 本机网络 / 诊断修复
     function Show-MainView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7692,6 +8660,7 @@ public class LdClip2 {
 
     function Show-SysView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
@@ -7727,6 +8696,7 @@ public class LdClip2 {
 
     function Show-NetInfoView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
