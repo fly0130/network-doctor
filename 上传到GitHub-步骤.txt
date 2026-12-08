@@ -1,0 +1,205 @@
+网络故障排查 v1.9.5 · 上传 GitHub 操作步骤
+================================================================
+
+这个目录已经按"GitHub 仓库根目录"的样子整理好了，8 个文件直接拖上去就能用。
+下面按顺序做，每一步都写了点完看到什么，卡住了照最后"常见报错"来。
+
+--------------------------------------------------------------------
+零、仓库和更新地址已经改好了（fly0130/network-doctor）
+--------------------------------------------------------------------
+
+程序里的热更新地址已经指向你这次要传的仓库，不用再动：
+
+  1) LiveDoctor.ps1 第 7216-7218 行
+        $Script:UpdOwner  = 'fly0130'
+        $Script:UpdRepo   = 'network-doctor'
+        $Script:UpdBranch = 'main'
+  2) version.json 的 "repo_url" = https://github.com/fly0130/network-doctor
+  3) exe 里嵌入的就是这份 ps1，已按新配置重新打包（FileVersion 1.9.6.0）
+
+所以：把本目录传上去，热更新当场就能用，不需要为地址再做任何改动。
+以后想换账号或换仓库名，把新的「用户名 + 仓库名」发我，我改这三处并重打一版。
+
+版本号这版是 v1.9.6：功能和界面跟 v1.9.5 一模一样，只把更新源从 Y599580 换成 fly0130，
+按"每改一次版本号递增"的规矩 +1。
+
+仓库地址：https://github.com/fly0130/network-doctor
+（截图里那个空仓库，现在还没有任何文件，正好从本目录整体传上去）
+
+一、网页上传（本机没装 git，推荐这条，5 分钟）
+--------------------------------------------------------------------
+
+1. 浏览器打开  https://github.com/new
+2. Repository name 填  network-doctor
+3. 选  Public（私有仓库的 raw 地址要 token，热更新读不到，别选 Private）
+4. 下面三个勾全都不勾（不要 Add README / .gitignore / license，避免和本地文件打架）
+5. 点 Create repository
+
+6. 进去以后页面中间有 "Quick setup"，找到右边那个 **uploading an existing file** 链接，点它
+   （或者顶部 Add file → Upload files）
+
+7. 把本目录里的这 8 个文件全选拖进去（拖文件，别拖文件夹）：
+        README.md
+        version.json
+        LiveDoctor.ps1
+        网络故障排查.exe
+        网络故障排查-源码-v1.9.6.zip
+        界面预览-软件卸载-v1.9.5.png
+        界面预览-六组折叠-v1.9.5.png
+        发布说明.txt
+
+8. 往下拉到 Commit changes，消息框随便写（比如 v1.9.5），点 Commit changes
+
+9. 回到仓库首页，确认四件事：
+   · 文件列表里有 version.json 和 LiveDoctor.ps1（这两个在根目录，热更新才找得到）
+   · LiveDoctor.ps1 显示 466 KB 左右（不是几十 KB，那就传错了）
+   · 网络故障排查.exe 显示 473 KB
+   · README.md 中文正常显示，没乱码
+
+网页上传单个文件上限 25 MB，这几个都远远没到，不用操心。
+
+--------------------------------------------------------------------
+二、规范一点的传法（可选，想要 Release 下载页再做）
+--------------------------------------------------------------------
+
+上面那种"全塞根目录"已经能用。想要更像正经项目，就分两处放：
+
+  仓库根目录只放 3 个：  README.md / version.json / LiveDoctor.ps1
+  二进制放 Release：       网络故障排查.exe、网络故障排查-源码-v1.9.6.zip、两张预览图
+
+  Release 怎么建：
+    仓库页 → 右边 Releases → Create a new release
+    → Choose a tag 填 v1.9.5 → Create new tag on publish
+    → Release title 填 网络故障排查 v1.9.5
+    → 描述里贴 发布说明.txt 的内容
+    → 下面 Attach binaries 把 exe / zip / 预览图拖进去
+    → Publish release
+
+  好处：exe 有独立下载页和下载计数，README 里"到 Releases 下载"那句就对得上了。
+  两种可以混着来，根目录那份 exe 留着也不影响。
+
+--------------------------------------------------------------------
+三、命令行上传（本机现在没装 git，想用就先装）
+--------------------------------------------------------------------
+
+装 git：https://git-scm.com/download/win ，装完重开一个终端。
+
+cd "C:\Users\Administrator\DoubaoWork\chats\2026-11-12\new-chat\直播故障排查助手\GitHub发布"
+git init
+git add .
+git commit -m "v1.9.5"
+git branch -M main
+
+# 仓库已经在网页上建好（并且是空的）：
+git remote add origin https://github.com/fly0130/network-doctor.git
+git push -u origin main
+
+# 如果网页建仓库时勾了 Add README（远端已有提交），先拉再推：
+git pull --rebase origin main
+git push -u origin main
+
+以后改文件就三条：git add . → git commit -m "说明" → git push
+
+--------------------------------------------------------------------
+四、传完先验热更新通不通（别等用户反馈才发现）
+--------------------------------------------------------------------
+
+把下面两个地址在浏览器里直接打开（用户名已经是 fly0130，直接用）：
+
+  1) https://raw.githubusercontent.com/fly0130/network-doctor/main/version.json
+     应该看到一段 JSON，里面有 "version": "1.9.6"
+
+  2) https://raw.githubusercontent.com/fly0130/network-doctor/main/LiveDoctor.ps1
+     应该开始下载 / 直接显示一大段 PowerShell 代码（466 KB）
+
+两个都能读到，链路就通了。然后做一次"真的能更新"的验证：
+
+  a. 在 GitHub 网页上编辑 version.json，把 "version": "1.9.6" 临时改成 "1.9.7"
+     （Commit changes 直接提交）
+  b. 打开程序 → 左侧「查看与导出」→「检查更新」→ 点「检查更新」
+  c. 应该提示发现新版本 1.9.7
+  d. 验证完把 version.json 改回 "1.9.5"，不然所有人都会被推一个不存在的版本
+
+  ps1_sha256 这项一定要和仓库里 LiveDoctor.ps1 的实际 SHA256 对得上，
+  对不上程序会拒绝安装（这是故意的，防止下到半截的文件）。
+
+--------------------------------------------------------------------
+五、以后每次发新版的清单（照这个顺序，少一步就出问题）
+--------------------------------------------------------------------
+
+  1. 改功能，改完先把版本号 +1：
+       LiveDoctor.ps1 顶部   $Script:Version = '1.9.6'
+       源码\loader.cs         AssemblyVersion / AssemblyFileVersion 一起改 1.9.6.0
+  2. 语法检查：错误数必须是 0
+  3. 重新打包 exe（csc 把 ps1 当资源打进去）
+  4. 更新 version.json：version / date / notes / ps1_sha256（新 ps1 的 SHA256）
+  5. 传到 GitHub 的只有两个是必须的：LiveDoctor.ps1、version.json
+        （exe 和 zip 建议一起传，给新用户下载用）
+  6. 传完重复第四节的验证
+
+  注意：热更新只换脚本、不换 exe。所以"改了界面/按钮/新页面"这种纯脚本改动，
+  老用户点一次更新就生效；一旦动了 exe 本身（图标、loader、打包方式），
+  必须让用户重新下载 exe，热更新管不到。
+
+--------------------------------------------------------------------
+六、这个目录里每个文件是什么 + 校验值
+--------------------------------------------------------------------
+
+  README.md                      仓库首页说明，功能一览、下载方式、边界都写了
+  version.json                   热更新清单（version / date / notes / ps1_sha256 / repo_url）
+  LiveDoctor.ps1                 主程序脚本，热更新下载的就是这个（466,277 B）
+  网络故障排查.exe               成品，单文件，拷走即用（483,840 B / FileVersion 1.9.5.0）
+  网络故障排查-源码-v1.9.6.zip   整包：源码 + 说明书 + 预览图 + exe（392,641 B）
+  界面预览-软件卸载-v1.9.5.png   软件卸载页（Geek 式三列 + 图标 + 搜索 + 总计行）
+  界面预览-六组折叠-v1.9.5.png   启动状态（六组全折叠）
+  发布说明.txt                   这一版的完整改动记录与复测数据
+  _旧版归档\                      v1.9.3 的 zip 和旧备份，不传 GitHub，留着备查
+
+  SHA256（传完可以自己核一遍）
+    网络故障排查.exe
+      7d56587ba33a8e34aefd344d67aa38cdca380f14cb9541409de7b38cd26e1779
+    LiveDoctor.ps1
+      a564c709ad428eed9da24a8688a90564ccda6202923fc121dafed9d71fb55f2e
+    网络故障排查-源码-v1.9.6.zip
+      ab6e28c80043a9c0b3b13ea62c82680f2548d0832d46165d2ee9bcf4628de20b
+    version.json
+      59cfc3244d221607c912a915e9b8f15ed34d5a902c67f7b2e5c06dd793aced40
+
+  核哈希的命令（cmd 或 PowerShell 都行）：
+    certutil -hashfile 网络故障排查.exe SHA256
+
+--------------------------------------------------------------------
+七、常见报错
+--------------------------------------------------------------------
+
+  网页上传报 "File is too large"
+    → 单文件超过 25 MB。本目录最大的是 exe（473 KB），不会碰到；只有以后整包变大才要注意，
+      那就走 Release 附件（单个 2 GB）或 git 命令行。
+
+  仓库建成了 Private，检查更新一直失败
+    → raw.githubusercontent.com 读私有仓库需要 token，程序里没带。改成 Public，
+      或者用 token 方案（那要改程序，不建议）。
+
+  检查更新提示 "SHA256 校验不通过"
+    → version.json 里的 ps1_sha256 和仓库里的 LiveDoctor.ps1 不是同一份。
+      重新算一遍：certutil -hashfile LiveDoctor.ps1 SHA256，粘回 version.json。
+
+  检查更新提示 "已是最新"，但明明传了新版
+    → version.json 里的 version 没比程序里的 $Script:Version 大。
+      1.9.5 传 1.9.5 当然算最新；要比大小，不是看日期。
+
+  下载 exe 后被 Windows 拦
+    → 没做代码签名，SmartScreen 提示"未知发布者"，点 更多信息 → 仍要运行。
+      要彻底消掉得买 OV 代码签名证书（一年几百到上千），可以等真开始卖了再说。
+
+  git push 报 "rejected (fetch first)"
+    → 远端有网页上提交过的 README。先 git pull --rebase origin main 再 push。
+
+--------------------------------------------------------------------
+八、需要我做的事（发一句话就行）
+--------------------------------------------------------------------
+
+  · 「用户名 xxx，仓库名 yyy」 → 我把 ps1 三行 + version.json 的 repo_url 改掉，重打包一份 exe
+  · 「就用 network-doctor，用户名 xxx」 → 只改 UpdOwner，重打包
+  · 想让我把 README 换成更像产品页的写法（截图墙、功能表、常见问题） → 说一声
+  · 想让我把 Release 页的发布说明整理成一段可直接粘贴的文本 → 说一声

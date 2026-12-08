@@ -1,0 +1,84 @@
+网络故障排查 v1.9.6 · GitHub 发布说明
+================================================================
+
+一句话：代码、exe、热更新都已经做完并全量复测通过，只剩「把文件推上 GitHub」这一步还没过——
+豆包里的 GitHub 连接在这轮操作中途授权失效了（建仓库那步成功，之后读写全部返回「授权失败」，
+连读用户信息都失败），网页登录后又被跳到 /suspended，所以这一步需要你处理一下。
+
+仓库：https://github.com/fly0130/network-doctor   （已建好，public，里面现在只有自动生成的 README）
+
+本目录里就是等着推上去的文件（v1.9.6：功能与界面同 v1.9.5，只把热更新源迁到 fly0130/network-doctor）：
+   网络故障排查.exe                 483,840 B   FileVersion 1.9.5.0
+   LiveDoctor.ps1                   466,277 B   源码，SHA256 0546d254...
+   version.json                         693 B   热更新清单（version=1.9.5）
+   网络故障排查-源码-v1.9.5.zip     392,667 B   整包（exe+源码+说明+预览图）
+   README.md                          5,304 B   仓库说明
+   界面预览-软件卸载-v1.9.5.png      86,683 B   新页面预览（v1.9.5 软件卸载）
+   界面预览-六组折叠-v1.9.5.png      47,864 B   启动折叠预览（六组）
+   发布说明.txt                       本文件
+
+
+一、先确认账号状态（这是关键）
+   打开 https://github.com/dashboard
+   · 能正常看到仓库列表 → 只是连接器掉了，走下面第二节重新授权即可
+   · 页面提示 suspended / 账号受限 → 账号被 GitHub 限制了，先去申诉（support@github.com），
+     或者换一个账号 / 换一个仓库，把新地址告诉我，我把程序里的更新源一起改掉
+
+
+二、重新授权（推荐，之后我能一条命令推完）
+   豆包 → 设置 / 插件（连接器）→ GitHub → 断开再连一次，
+   授权时把仓库读写权限（repo / contents write）勾上。
+   连好之后跟我说一句「GitHub 重新授权了」，我就把这些文件一次推上去，
+   并把 README、Release 一起配好（Release 里挂 exe 和 zip，别人点进去就能下）。
+
+
+三、或者你自己手动传（3 分钟，先只传前三个，热更新就能立刻生效）
+   1. 打开 https://github.com/fly0130/network-doctor
+   2. Add file → Upload files → 把 网络故障排查.exe、LiveDoctor.ps1、version.json 拖进去
+      → Commit changes
+   3. 建 Release：右侧 Releases → Create a new release
+      Tag 填 v1.9.3，标题填 网络故障排查 v1.9.3，把 网络故障排查.exe 和 zip 传成附件
+   4. 仓库根目录里的 README.md 用本目录这份覆盖掉
+
+   只要 LiveDoctor.ps1 和 version.json 在位，老用户点「检查更新」就能拉到 v1.9.3，
+   不需要重新下载 exe。
+
+
+四、热更新是怎么生效的（v1.9.2 起）
+   程序启动 / 手动点「检查更新」时，按顺序读：
+     raw.githubusercontent.com/fly0130/network-doctor/main/version.json
+     ghproxy.net 镜像
+     raw.gitmirror 镜像
+   发现远端 version 比本地大 → 下载 LiveDoctor.ps1 → 校验 SHA256 与 version.json 里的 ps1_sha256 一致
+   → 存到 %LOCALAPPDATA%\NetworkDoctor\LiveDoctor.ps1 → 下次启动用新版。
+   新脚本有问题：点「从内置恢复」删掉那个文件，就回到 exe 内置那版（v1.9.3）。
+   注意热更新只换脚本，exe 右键属性里的版本号不会变，这是设计如此。
+
+   以后每次改版：改 version.json 里的 version / notes / ps1_sha256 三个字段，
+   再把 LiveDoctor.ps1 覆盖上去，就算发版了。
+
+
+五、v1.9.3 这一版改了什么
+   新增左侧「系统清理」组（第 4 组，琥珀色），内 1 项「C盘垃圾清理」，共 14 个动作：
+     只读 3：C 盘空间概况 / 扫描可清理项 / 大文件排行
+     安全 6：用户临时 / Windows 临时 / 缩略图与图标缓存 / Prefetch / 内存转储 / 分发优化缓存
+     带 ⚠ 4：清空回收站 / Windows 更新缓存 / 浏览器缓存（不动 Cookies）/ 关休眠
+     绿色 1：一键安全清理（串行跑安全那 6 项）
+   全部是真删 + 删完回读体积，逐项写「清前 → 清后 → 释放多少」，不是只显示命令。
+   顺手修掉 5 个问题：
+     1) 日志原来写在 %TEMP%，点「清临时文件」把日志自己删了 → 已挪到 %LOCALAPPDATA%\NetworkDoctor\
+     2) hiberfil.sys 带系统+隐藏属性，Test-Path 判不出来 → 改用 [IO.File]::Exists
+     3) 缩略图目录常常只有 iconcache、没有 thumbcache → 两个通配都删，没东西可删就直说
+     4) 大文件排行原来从 C:\ 全盘递归，87 秒扫不完还重复 → 只扫四个用户/程序目录，40 秒硬限时 + 去重
+     5) 删文件匹配从 -Filter 改成目录遍历 + 名字 -like，个别环境匹配不到的问题解决
+
+   更早的版本（v1.7.0 改名网络故障排查、v1.8.0 删速查改名换序、v1.9.0 共享打印修复、
+   v1.9.1 危险项统一排两行、v1.9.2 热更新）的改动记录见 打包说明.txt。
+
+
+六、边界（免得有人踩坑）
+   · 单文件 exe，脚本已嵌入，不需要同目录其它文件
+   · 只读体检不需要管理员；修复 / 清理动作多数需要，程序会提示
+   · 重置 Winsock / TCP-IP 要重启电脑才完全生效
+   · 未做代码签名，部分安全软件可能误报（它确实会调 netsh、重启网卡、改注册表），加白名单即可
+   · 关休眠会删掉 hiberfil.sys（本机实测 6.33 GB），想恢复就跑 powercfg /h on

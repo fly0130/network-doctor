@@ -1,0 +1,10 @@
+{
+  "version": "1.9.6",
+  "date": "2026-12-08",
+  "notes": "发布配置修正：热更新地址由 Y599580 迁到 fly0130/network-doctor（功能与界面与 v1.9.5 一致，仅改发布源与版本号）",
+  "ps1_file": "LiveDoctor.ps1",
+  "ps1_sha256": "a564c709ad428eed9da24a8688a90564ccda6202923fc121dafed9d71fb55f2e",
+  "exe_name": "网络故障排查.exe",
+  "exe_version": "1.9.6.0",
+  "repo_url": "https://github.com/fly0130/network-doctor"
+}
