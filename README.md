@@ -67,9 +67,6 @@
 
 发新版只需两步：更新仓库根目录的 `LiveDoctor.ps1` 和 `version.json`（后者改 `version`、`notes`、`ps1_sha256`）。
 
-## 下载
-
-到 [Releases](../../releases) 下载 `网络故障排查.exe`，双击即用。
 
 首次运行若提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」；要跑改系统设置的修复动作时，右键「以管理员身份运行」。
 
