@@ -1,6 +1,14 @@
 # 网络故障排查（Network Doctor）
 
-到 [Releases](../../releases) 下载 `NetworkDoctor-v1.9.6.exe`，双击即用。
+## 下载
+
+到 [Releases](../../releases) 下载：
+
+- `NetworkDoctor-<版本号>.exe` —— 双击即用，无需安装（当前 v1.9.6 就是 `NetworkDoctor-v1.9.6.exe`）
+- `NetworkDoctor-<版本号>-src.zip` —— 源码 + 使用说明 + 打包说明
+
+附件用英文名是因为 GitHub 会过滤掉文件名里的中文，文件内容与中文版完全一致。
+
 
 当前版本：**v1.9.6**
 
