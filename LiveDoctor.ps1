@@ -1,5 +1,5 @@
 ﻿# =====================================================================
-#  网络故障排查（原 LiveDoctor）
+#  CNTR（原 LiveDoctor）
 #  网络 / 音视频 / 直播环境 一键体检 + 可执行修复
 #  兼容 Windows PowerShell 5.1 与 PowerShell 7
 #  用法：双击「启动.bat」，或 powershell -ExecutionPolicy Bypass -File LiveDoctor.ps1
@@ -17,8 +17,8 @@ elseif ($PSScriptRoot) { $Script:Root = $PSScriptRoot }
 else { $Script:Root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $Script:Root) { $Script:Root = (Get-Location).Path }
 # 版本号：改功能就往上加。只改文案/修小 bug 加第三位（1.0.0 → 1.0.1），加新功能加第二位（→ 1.1.0）。
-$Script:Version = '1.9.9'
-$Script:AppName = '网络故障排查'
+$Script:Version = '1.11.2'
+$Script:AppName = 'CNTR'
 if ($env:LIVEDOCTOR_CLI -eq '1') { $Cli = $true }
 if ($env:LIVEDOCTOR_PANEL) { $Panel = $env:LIVEDOCTOR_PANEL }
 if ($env:LIVEDOCTOR_DIAG) { $Diag = $env:LIVEDOCTOR_DIAG }
@@ -2912,7 +2912,7 @@ function Get-ReportText {
     $sb = New-Object System.Text.StringBuilder
     $failCount = @($Script:Results | Where-Object { $_.Status -eq 'FAIL' }).Count
     $warnCount = @($Script:Results | Where-Object { $_.Status -eq 'WARN' }).Count
-    [void]$sb.AppendLine(('网络故障排查 — 体检报告　v' + $Script:Version))
+    [void]$sb.AppendLine(('CNTR — 体检报告　v' + $Script:Version))
     [void]$sb.AppendLine('生成时间：' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
     [void]$sb.AppendLine('主机：' + $env:COMPUTERNAME + '  用户权限：' + $(if ($Script:IsAdmin) { '管理员' } else { '普通用户' }))
     [void]$sb.AppendLine(('结论：异常 {0} 项，警告 {1} 项，共 {2} 项' -f $failCount, $warnCount, $Script:Results.Count))
@@ -2951,7 +2951,7 @@ function Show-CliReport {
     $warnCount = @($Script:Results | Where-Object { $_.Status -eq 'WARN' }).Count
     Write-Host ''
     Write-Host '==============================================' -ForegroundColor DarkGray
-    Write-Host (' 网络故障排查 v' + $Script:Version + ' — 命令行体检') -ForegroundColor Cyan
+    Write-Host (' CNTR v' + $Script:Version + ' — 命令行体检') -ForegroundColor Cyan
     Write-Host (' 时间：' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) -ForegroundColor DarkGray
     Write-Host '==============================================' -ForegroundColor DarkGray
     foreach ($r in $Script:Results) {
@@ -3355,76 +3355,426 @@ function Show-MainWindow {
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
-    $bgColor = [System.Drawing.Color]::FromArgb(245, 246, 250)
-    $cardColor = [System.Drawing.Color]::White
-    $accent = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    $bgColor = [System.Drawing.Color]::FromArgb(15, 17, 21)
+    $cardColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $accent = [System.Drawing.Color]::FromArgb(59, 130, 246)
     $fontMain = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = ('网络故障排查　v' + $Script:Version)
-    $form.Size = New-Object System.Drawing.Size(1200, 760)
-    $form.MinimumSize = New-Object System.Drawing.Size(1000, 660)
+    if (-not ('DarkShellForm' -as [type])) {
+        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public class DarkShellForm : Form {
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, int w, int l);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h, string a, string b);
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        if (m.Msg == 0x84) {
+            long lp = m.LParam.ToInt64();
+            int sx = (short)(lp & 0xFFFF);
+            int sy = (short)((lp >> 16) & 0xFFFF);
+            Point p = PointToClient(new Point(sx, sy));
+            int g = 7, w = ClientSize.Width, h = ClientSize.Height;
+            if (WindowState == FormWindowState.Normal) {
+                bool L = p.X <= g, R = p.X >= w - g, T = p.Y <= g, B = p.Y >= h - g;
+                if (T && L) m.Result = (IntPtr)13;
+                else if (T && R) m.Result = (IntPtr)14;
+                else if (B && L) m.Result = (IntPtr)16;
+                else if (B && R) m.Result = (IntPtr)17;
+                else if (L) m.Result = (IntPtr)10;
+                else if (R) m.Result = (IntPtr)11;
+                else if (T) m.Result = (IntPtr)12;
+                else if (B) m.Result = (IntPtr)15;
+            }
+        }
+    }
+    public void BeginDrag() { ReleaseCapture(); SendMessage(Handle, 0xA1, 2, 0); }
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+    public static void Dark(IntPtr h) { try { SetWindowTheme(h, "DarkMode_Explorer", ""); } catch { } }
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    public static void HideHeader(IntPtr lv) {
+        try {
+            IntPtr hd = SendMessage(lv, 0x101F, 0, 0);
+            if (hd != IntPtr.Zero) { SetWindowTheme(hd, "DarkMode_Explorer", ""); ShowWindow(hd, 0); }
+        } catch { }
+    }
+    public static void DarkHeaderOf(IntPtr lv) {
+        try {
+            IntPtr hd = GetWindow(lv, 5);
+            if (hd != IntPtr.Zero) {
+                SetWindowTheme(hd, "DarkMode_ItemsView", "");
+                SetWindowTheme(hd, "DarkMode_Explorer", "");
+            }
+        } catch { }
+    }
+}
+'@
+    }
+
+    $form = New-Object DarkShellForm
+    $form.Text = ('CNTR　v' + $Script:Version)
+    $form.Size = New-Object System.Drawing.Size(1220, 780)
+    $form.MinimumSize = New-Object System.Drawing.Size(1000, 680)
     $form.StartPosition = 'CenterScreen'
     $form.BackColor = $bgColor
+    $form.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $form.Font = $fontMain
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    try {
+        $exeSelf = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exeSelf)
+    } catch { }
 
-    # ---- 顶部标题区 ----
+    # ---- 自绘标题栏（替代 Windows 系统边框）----
     $header = New-Object System.Windows.Forms.Panel
     $header.Dock = 'Top'
-    $header.Height = 84
-    $header.BackColor = [System.Drawing.Color]::FromArgb(23, 30, 46)
+    $header.Height = 62
+    $header.BackColor = [System.Drawing.Color]::FromArgb(16, 18, 24)
     $header.Add_Paint({
             param($s, $e)
             try {
-                $g = New-Object System.Drawing.Drawing2D.LinearGradientBrush($s.ClientRectangle, [System.Drawing.Color]::FromArgb(19, 25, 40), [System.Drawing.Color]::FromArgb(31, 50, 86), 10.0)
-                $e.Graphics.FillRectangle($g, $s.ClientRectangle)
-                $g.Dispose()
-                $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(56, 92, 150), 1)
+                $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 43, 53), 1)
                 $e.Graphics.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
                 $pen.Dispose()
             } catch { }
         })
+    # 深色兜底：把所有还停留在浅色的容器 / 输入框统一压到深色，避免出现白斑
+    function Test-IsLight {
+        param($C)
+        try {
+            if ($C -eq [System.Drawing.Color]::Transparent) { return $false }
+            $avg = ($C.R + $C.G + $C.B) / 3.0
+            return ($avg -gt 110)
+        } catch { return $false }
+    }
+    function Set-DarkUI {
+        param($Root)
+        $bgD = [System.Drawing.Color]::FromArgb(15, 17, 21)
+        $cardD = [System.Drawing.Color]::FromArgb(23, 26, 33)
+        $fieldD = [System.Drawing.Color]::FromArgb(29, 33, 41)
+        if (-not ('CntrTheme' -as [type])) {
+            try {
+                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class CntrTheme { [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr h, string a, string b); }'
+            } catch { }
+        }
+        foreach ($c in @($Root.Controls)) {
+            try {
+                if (Test-IsLight $c.BackColor) {
+                    if ($c -is [System.Windows.Forms.ListView] -or $c -is [System.Windows.Forms.RichTextBox] -or $c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.NumericUpDown]) {
+                        $c.BackColor = $fieldD
+                    } elseif ($c -is [System.Windows.Forms.Button]) {
+                        $c.BackColor = [System.Drawing.Color]::FromArgb(33, 38, 48)
+                        try {
+                            $c.FlatStyle = 'Flat'
+                            $c.FlatAppearance.BorderSize = 1
+                            $c.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(56, 63, 78)
+                            $c.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(42, 48, 60)
+                            if ($c.ForeColor.GetBrightness() -lt 0.5) { $c.ForeColor = [System.Drawing.Color]::FromArgb(226, 232, 240) }
+                        } catch { }
+                    } elseif ($c -is [System.Windows.Forms.Panel] -or $c -is [System.Windows.Forms.GroupBox] -or $c -is [System.Windows.Forms.TabControl] -or $c -is [System.Windows.Forms.SplitContainer]) {
+                        $c.BackColor = $bgD
+                    } else {
+                        $c.BackColor = $bgD
+                    }
+                }
+                if ($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.RichTextBox] -or $c -is [System.Windows.Forms.ListView]) {
+                    try { if ($c.ForeColor.GetBrightness() -lt 0.5) { $c.ForeColor = [System.Drawing.Color]::FromArgb(216, 222, 232) } } catch { }
+                    try { [void][CntrTheme]::SetWindowTheme($c.Handle, 'DarkMode_Explorer', 'DarkMode_Explorer') } catch { }
+                }
+                if ($c -is [System.Windows.Forms.Label]) {
+                    try { if ($c.ForeColor.GetBrightness() -lt 0.38) { $c.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239) } } catch { }
+                }
+                if ($c -is [System.Windows.Forms.ListView]) {
+                    try { $c.GridLines = $false; $c.BorderStyle = 'None' } catch { }
+                }
+                if ($c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.NumericUpDown]) {
+                    try { $c.FlatStyle = 'Flat' } catch { }
+                }
+                if ($c -is [System.Windows.Forms.Button]) {
+                    try { if ($c.BackColor.GetBrightness() -gt 0.75) { $c.BackColor = [System.Drawing.Color]::FromArgb(33, 38, 48) } } catch { }
+                    # 纯文字按钮统一加一圈细边框，和诊断页那组 tab 按钮一个观感
+                    try {
+                        if ($c.FlatAppearance.BorderSize -eq 0 -and $c.BackColor.GetBrightness() -lt 0.35 -and $c.Name -notlike 'nav*' -and $c.Name -notlike 'win*') {
+                            $c.FlatStyle = 'Flat'
+                            $c.FlatAppearance.BorderSize = 1
+                            $c.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 58, 71)
+                            $c.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(33, 38, 48)
+                            $c.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(44, 49, 61)
+                        }
+                    } catch { }
+                }
+                if ($c.HasChildren) { Set-DarkUI $c }
+            } catch { }
+        }
+    }
+
+    # 把某个页面里所有 ListView 的表头统一换成自绘的（页面显示之后再调）
+    function Apply-DarkHeadersIn {
+        param($Page)
+        try {
+            $stack = New-Object System.Collections.Stack
+            foreach ($c in @($Page.Controls)) { $stack.Push($c) }
+            while ($stack.Count -gt 0) {
+                $n = $stack.Pop()
+                foreach ($ch in @($n.Controls)) {
+                    if ($ch -is [System.Windows.Forms.ListView]) {
+                        try { Add-DarkHeader $ch } catch { }
+                        try { [DarkShellForm]::Dark($ch.Handle) } catch { }
+                        try { [DarkShellForm]::HideHeader($ch.Handle) } catch { }
+                    }
+                    if ($ch.HasChildren) { $stack.Push($ch) }
+                }
+            }
+        } catch { }
+    }
+
+    # 原生 ListView 表头没法换色（系统白底），改成自己画一条列头，再把原生表头藏起来
+    function Add-DarkHeader {
+        param($Lv, [int]$H = 28)
+        try {
+            if ($null -eq $Lv -or $null -eq $Lv.Parent) { return }
+            if ($Lv.Dock -ne [System.Windows.Forms.DockStyle]::Fill -and $Lv.Dock -ne [System.Windows.Forms.DockStyle]::None) { return }
+            $ph = $Lv.Parent
+            foreach ($c0 in @($ph.Controls)) {
+                if ($c0 -is [System.Windows.Forms.Panel] -and ($c0.Tag -eq $Lv)) { return }
+            }
+            $b = $Lv.Bounds
+            # 列表本体也压成深底，否则自绘列头是深色、内容区还是白的
+            try {
+                if ($Lv.BackColor.GetBrightness() -gt 0.5) { $Lv.BackColor = [System.Drawing.Color]::FromArgb(19, 22, 28) }
+                if ($Lv.ForeColor.GetBrightness() -lt 0.5) { $Lv.ForeColor = [System.Drawing.Color]::FromArgb(216, 222, 232) }
+            } catch { }
+            # 表格布局里的列表不能直接在单元格上叠控件（会多占一格把页面撑破），
+            # 先在单元格里垫一个普通面板，列表和自绘列头都放进这个面板。
+            if ($ph -is [System.Windows.Forms.TableLayoutPanel]) {
+                $row = $ph.GetRow($Lv); $col = $ph.GetColumn($Lv)
+                $wrap = New-Object System.Windows.Forms.Panel
+                $wrap.Dock = [System.Windows.Forms.DockStyle]::Fill
+                $wrap.Margin = $Lv.Margin
+                $wrap.BackColor = [System.Drawing.Color]::FromArgb(19, 22, 28)
+                $ph.Controls.Remove($Lv)
+                $ph.Controls.Add($wrap, $col, $row)
+                $wrap.Controls.Add($Lv)
+                $b = New-Object System.Drawing.Rectangle(0, 0, $b.Width, [Math]::Max(120, $wrap.ClientSize.Height))
+                $ph = $wrap
+            }
+            $Lv.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::None
+            $Lv.Dock = [System.Windows.Forms.DockStyle]::None
+            $Lv.Margin = New-Object System.Windows.Forms.Padding(0)
+            $Lv.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom)
+            $Lv.Bounds = New-Object System.Drawing.Rectangle($b.X, ($b.Y + $H), $b.Width, [Math]::Max(60, ($b.Height - $H)))
+
+            $hp = New-Object System.Windows.Forms.Panel
+            $hp.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
+            $hp.Bounds = New-Object System.Drawing.Rectangle($b.X, $b.Y, $b.Width, $H)
+            $hp.BackColor = [System.Drawing.Color]::FromArgb(18, 21, 27)
+            $hp.Tag = $Lv
+            $ph.Controls.Add($hp)
+            $hp.BringToFront()
+            # 父容器一改尺寸就把列表重新贴到列头下面（不然列表会按旧高度溢出，盖住下面的输出框）
+            $ph.Add_SizeChanged({
+                    param($s, $e)
+                    try {
+                        $hdr = 28
+                        $lvIn = $null
+                        foreach ($cc in @($s.Controls)) {
+                            if ($cc -is [System.Windows.Forms.ListView]) { $lvIn = $cc }
+                            elseif ($cc -is [System.Windows.Forms.Panel] -and $cc.Tag -is [System.Windows.Forms.ListView]) { $hdr = [int]$cc.Height }
+                        }
+                        if ($null -ne $lvIn) {
+                            $lvIn.SetBounds($lvIn.Left, $hdr, [Math]::Max(80, $s.ClientSize.Width - $lvIn.Left), [Math]::Max(60, $s.ClientSize.Height - $hdr))
+                        }
+                    } catch { }
+                })
+
+            $hp.Add_Paint({
+                    param($s, $e)
+                    try {
+                        $g = $e.Graphics
+                        $lvRef = $s.Tag
+                        $g.Clear([System.Drawing.Color]::FromArgb(18, 21, 27))
+                        $f = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+                        $br = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(158, 167, 181))
+                        $x = 0
+                        foreach ($col in $lvRef.Columns) {
+                            $g.DrawString([string]$col.Text, $f, $br, [float]($x + 9), [float]6)
+                            $x = $x + $col.Width
+                        }
+                        $br.Dispose()
+                        $f.Dispose()
+                        $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 43, 53), 1)
+                        $g.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
+                        $pen.Dispose()
+                    } catch { }
+                })
+
+            $Lv.Add_Resize({
+                    try {
+                        foreach ($c2 in $this.Parent.Controls) { if ($c2.Tag -eq $this) { $c2.Invalidate() } }
+                    } catch { }
+                })
+            $Lv.Add_ColumnWidthChanged({
+                    try {
+                        foreach ($c2 in $this.Parent.Controls) { if ($c2.Tag -eq $this) { $c2.Invalidate() } }
+                    } catch { }
+                })
+        } catch { try { Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('ADHF: ' + $_.Exception.Message) -Encoding UTF8 } catch { } }
+    }
+
     $form.Controls.Add($header)
 
+    $picLogo = New-Object System.Windows.Forms.PictureBox
+    $picLogo.Size = New-Object System.Drawing.Size(30, 30)
+    $picLogo.Location = New-Object System.Drawing.Point(18, 15)
+    $picLogo.SizeMode = 'Zoom'
+    $picLogo.BackColor = [System.Drawing.Color]::Transparent
+    try { $picLogo.Image = (New-Object System.Drawing.Icon($form.Icon, 30, 30)).ToBitmap() } catch { }
+    $header.Controls.Add($picLogo)
+
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = '网络故障排查'
-    $lblTitle.ForeColor = [System.Drawing.Color]::White
+    $lblTitle.Text = 'CNTR'
+    $lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(238, 241, 247)
     $lblTitle.BackColor = [System.Drawing.Color]::Transparent
-    $lblTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 17, [System.Drawing.FontStyle]::Bold)
-    $lblTitle.Location = New-Object System.Drawing.Point(22, 14)
+    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+    $lblTitle.Location = New-Object System.Drawing.Point(58, 7)
     $lblTitle.AutoSize = $true
     $header.Controls.Add($lblTitle)
 
     $lblSub = New-Object System.Windows.Forms.Label
-    $lblSub.Text = ('网络 · 音视频 · 直播环境 一键体检，可执行修复　　v' + $Script:Version)
+    $lblSub.Text = ('v' + $Script:Version + '　·　Computer Network Troubleshooting & Repair　·　网络 / 音视频 / 直播环境体检与修复')
     $lblSub.BackColor = [System.Drawing.Color]::Transparent
-    $lblSub.ForeColor = [System.Drawing.Color]::FromArgb(176, 190, 212)
-    $lblSub.Location = New-Object System.Drawing.Point(24, 50)
+    $lblSub.ForeColor = [System.Drawing.Color]::FromArgb(122, 130, 145)
+    $lblSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.2)
+    $lblSub.Location = New-Object System.Drawing.Point(61, 36)
     $lblSub.AutoSize = $true
     $header.Controls.Add($lblSub)
 
     $lblSummary = New-Object System.Windows.Forms.Label
-    $lblSummary.Text = '尚未体检 · 展开左侧「本机体检」后点全面体检'
+    $lblSummary.Text = '尚未体检 · 点左侧「本机体检」开始'
     $lblSummary.BackColor = [System.Drawing.Color]::Transparent
-    $lblSummary.ForeColor = [System.Drawing.Color]::FromArgb(176, 190, 212)
+    $lblSummary.ForeColor = [System.Drawing.Color]::FromArgb(138, 146, 160)
     $lblSummary.TextAlign = 'MiddleRight'
-    $lblSummary.Location = New-Object System.Drawing.Point(620, 26)
-    $lblSummary.Size = New-Object System.Drawing.Size(430, 34)
-    $lblSummary.Anchor = 'Top, Right'
+    $lblSummary.AutoEllipsis = $true
+    $lblSummary.AutoSize = $false
+    $lblSummary.Dock = 'None'
+    $lblSummary.Height = 62
+
+    # 三个窗口按钮：最小化 / 最大化 / 关闭（自绘，紧贴右边缘，顺序 — □ ×）
+    # 三颗窗口键：细线图标、无边框无底色，垂直居中排在右上
+    $winBtns = @(
+        @{ T = [char]0xE921; Act = 'min' },
+        @{ T = [char]0xE922; Act = 'max' },
+        @{ T = [char]0xE711; Act = 'close' }
+    )
+    $winBtnList = New-Object System.Collections.ArrayList
+    foreach ($wb in $winBtns) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = [string]$wb.T
+        $b.Name = 'winbtn'
+        $b.Font = New-Object System.Drawing.Font('Segoe MDL2 Assets', 9)
+        $b.Size = New-Object System.Drawing.Size(44, 32)
+        $b.Dock = 'None'
+        $b.FlatStyle = 'Flat'
+        $b.TabStop = $false
+        $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $b.BackColor = [System.Drawing.Color]::FromArgb(16, 18, 24)
+        $b.ForeColor = [System.Drawing.Color]::FromArgb(196, 203, 214)
+        $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(16, 18, 24)
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(50, 56, 68)
+        $b.Tag = $wb.Act
+        if ($wb.Act -eq 'close') {
+            $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(196, 43, 43)
+            $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(152, 32, 32)
+            $b.ForeColor = [System.Drawing.Color]::FromArgb(210, 216, 226)
+            $b.Add_MouseEnter({ $this.ForeColor = [System.Drawing.Color]::White })
+            $b.Add_MouseLeave({ $this.ForeColor = [System.Drawing.Color]::FromArgb(210, 216, 226) })
+        }
+        $b.Add_Click({
+                $a = [string]$this.Tag
+                if ($a -eq 'min') { $form.WindowState = [System.Windows.Forms.FormWindowState]::Minimized }
+                elseif ($a -eq 'close') { $form.Close() }
+                else {
+                    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized) {
+                        $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+                    } else {
+                        $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
+                    }
+                }
+            })
+        $header.Controls.Add($b)
+        [void]$winBtnList.Add($b)
+    }
     $header.Controls.Add($lblSummary)
+
+    # 标题栏右侧统一排版：三颗窗口键贴最右（44 宽、间距 4、右边距 10），状态字在其左侧
+    $layoutHeadRight = {
+        try {
+            $w = $header.ClientSize.Width
+            $h = $header.ClientSize.Height
+            if ($w -lt 200) { return }
+            $bw = 44; $gap = 4; $right = 10
+            $by = [int](($h - 32) / 2)
+            if ($by -lt 0) { $by = 0 }
+            for ($i = 0; $i -lt $winBtnList.Count; $i++) {
+                $bx = $w - $right - $bw * (3 - $i) - $gap * (2 - $i)
+                $winBtnList[$i].Location = New-Object System.Drawing.Point([int]$bx, $by)
+                $winBtnList[$i].Size = New-Object System.Drawing.Size($bw, 32)
+            }
+            $rr = $w - ($right + $bw * 3 + $gap * 2) - 14
+            $sw = [Math]::Max(120, [Math]::Min(380, $rr - 260))
+            $lblSummary.Width = $sw
+            $lblSummary.Height = $h
+            $lblSummary.Location = New-Object System.Drawing.Point(($rr - $sw), 0)
+        } catch { }
+    }
+    $header.Add_Resize({ & $layoutHeadRight })
+    & $layoutHeadRight
+
+    # 拖标题栏移动窗口；双击最大化 / 还原
+    $tbDrag = {
+        param($s, $e)
+        if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+            if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized) {
+                $ratio = ($e.X + $s.Left) / [double]$form.ClientSize.Width
+                $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+                $form.Left = [int]([System.Windows.Forms.Cursor]::Position.X - $form.Width * $ratio)
+                $form.Top = [int]([System.Windows.Forms.Cursor]::Position.Y - 30)
+            }
+            $form.BeginDrag()
+        }
+    }
+    $tbDbl = {
+        param($s, $e)
+        if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized) {
+            $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+        } else {
+            $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
+        }
+    }
+    foreach ($c in @($header, $lblTitle, $lblSub, $picLogo)) {
+        $c.Add_MouseDown($tbDrag)
+    }
+    foreach ($c in @($header, $lblTitle, $lblSub, $picLogo)) {
+        $c.Add_MouseDoubleClick($tbDbl)
+    }
 
     # ---- 左侧导航条：四组菜单，点组标题可以展开 / 收起 ----
     $nav = New-Object System.Windows.Forms.Panel
     $nav.Dock = 'Left'
     $nav.Width = 198
-    $nav.BackColor = [System.Drawing.Color]::FromArgb(252, 253, 255)
+    $nav.BackColor = [System.Drawing.Color]::FromArgb(18, 21, 27)
     $nav.AutoScroll = $true
     $form.Controls.Add($nav)
 
     $navLine = New-Object System.Windows.Forms.Panel
     $navLine.Dock = 'Right'
     $navLine.Width = 1
-    $navLine.BackColor = [System.Drawing.Color]::FromArgb(228, 232, 240)
+    $navLine.BackColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
     $nav.Controls.Add($navLine)
 
     $Script:NavGroups = New-Object System.Collections.ArrayList
@@ -3451,16 +3801,17 @@ function Show-MainWindow {
         $b.Padding = New-Object System.Windows.Forms.Padding(12, 0, 0, 0)
         $b.Cursor = [System.Windows.Forms.Cursors]::Hand
         $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
-        $b.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-        $b.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+        $b.Name = 'navItem'
+        $b.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+        $b.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
         $b.FlatAppearance.BorderSize = 0
-        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(237, 243, 253)
-        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(228, 238, 252)
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(36, 42, 54)
         if ($Primary) {
             $b.BackColor = $accent
             $b.ForeColor = [System.Drawing.Color]::White
-            $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(52, 116, 245)
-            $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(28, 82, 210)
+            $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(47, 111, 224)
+            $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
             $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
         }
         $nav.Controls.Add($b)
@@ -3469,12 +3820,13 @@ function Show-MainWindow {
 
     function Add-NavGroup {
         param($Key, $GroupTitle, $Tint = 'main', $Open = $false)
-        $barColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
-        if ($Tint -eq 'audio') { $barColor = [System.Drawing.Color]::FromArgb(139, 92, 246) }
-        if ($Tint -eq 'view') { $barColor = [System.Drawing.Color]::FromArgb(16, 185, 129) }
-        if ($Tint -eq 'diag') { $barColor = [System.Drawing.Color]::FromArgb(13, 148, 136) }
-        if ($Tint -eq 'cmd') { $barColor = [System.Drawing.Color]::FromArgb(217, 119, 6) }
-        if ($Tint -eq 'sw') { $barColor = [System.Drawing.Color]::FromArgb(99, 102, 241) }
+        # 深色版：六组色标统一收敛成同一抹蓝，只靠展开 / 折叠区分层级
+        $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
+        if ($Tint -eq 'audio') { $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246) }
+        if ($Tint -eq 'view') { $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246) }
+        if ($Tint -eq 'diag') { $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246) }
+        if ($Tint -eq 'cmd') { $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246) }
+        if ($Tint -eq 'sw') { $barColor = [System.Drawing.Color]::FromArgb(59, 130, 246) }
 
         $bar = New-Object System.Windows.Forms.Panel
         $bar.Size = New-Object System.Drawing.Size(3, 16)
@@ -3491,11 +3843,12 @@ function Show-MainWindow {
         $h.Padding = New-Object System.Windows.Forms.Padding(20, 0, 0, 0)
         $h.Cursor = [System.Windows.Forms.Cursors]::Hand
         $h.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
-        $h.BackColor = [System.Drawing.Color]::FromArgb(252, 253, 255)
-        $h.ForeColor = [System.Drawing.Color]::FromArgb(105, 118, 140)
+        $h.Name = 'navGroup'
+        $h.BackColor = [System.Drawing.Color]::FromArgb(18, 21, 27)
+        $h.ForeColor = [System.Drawing.Color]::FromArgb(122, 131, 146)
         $h.FlatAppearance.BorderSize = 0
-        $h.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(240, 244, 250)
-        $h.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(232, 238, 248)
+        $h.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
+        $h.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(36, 42, 54)
         $h.Tag = $Key
         $h.Add_Click({
                 $k = [string]$this.Tag
@@ -3527,9 +3880,9 @@ function Show-MainWindow {
                 }
             }
             if ($open) {
-                $g.Head.ForeColor = [System.Drawing.Color]::FromArgb(105, 118, 140)
+                $g.Head.ForeColor = [System.Drawing.Color]::FromArgb(122, 131, 146)
             } elseif ($hasActive) {
-                $g.Head.ForeColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+                $g.Head.ForeColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
             } else {
                 $g.Head.ForeColor = [System.Drawing.Color]::FromArgb(150, 161, 180)
             }
@@ -3577,10 +3930,11 @@ function Show-MainWindow {
 
     function Set-NavActive {
         param($Btn)
+        try { if ($null -ne $Script:PanelHome -and $Script:PanelHome.Visible) { $Script:PanelHome.Visible = $false } } catch { }
         if ($Script:NavActive -ne $null) {
             try {
-                $Script:NavActive.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-                $Script:NavActive.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+                $Script:NavActive.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+                $Script:NavActive.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
                 $Script:NavActive.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
             } catch { }
         }
@@ -3588,8 +3942,8 @@ function Show-MainWindow {
         if ($Btn -eq $null) {
             $navSelBar.Visible = $false
         } else {
-            $Btn.BackColor = [System.Drawing.Color]::FromArgb(215, 231, 252)
-            $Btn.ForeColor = [System.Drawing.Color]::FromArgb(20, 72, 150)
+            $Btn.BackColor = [System.Drawing.Color]::FromArgb(30, 42, 68)
+            $Btn.ForeColor = [System.Drawing.Color]::FromArgb(96, 165, 250)
             $Btn.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
             $navSelBar.Top = $Btn.Top
             $navSelBar.Visible = $Btn.Visible
@@ -3632,16 +3986,14 @@ function Show-MainWindow {
     $btnSpkTest = New-NavItem '系统声音测试'
     [void]$gAudio.Items.Add($btnSpkTest)
 
-    # 组四：系统清理（临时文件 + C 盘垃圾，v1.9.3）
-    $gClean = Add-NavGroup 'clean' '系统清理' 'cmd'
+    # 组四：清理卸载（系统清理 + 软件管理合并成一组）
+    $gClean = Add-NavGroup 'clean' '清理卸载' 'cmd'
     $btnClean = New-NavItem 'C盘垃圾清理'
     [void]$gClean.Items.Add($btnClean)
     $btnClean.Add_Click({ Show-CleanView })
 
-    # 组：软件管理（v1.9.4）—— 列出全部软件，卸载连它写的注册表一起清
-    $gSoft = Add-NavGroup 'soft' '软件管理' 'sw'
     $btnSwUn = New-NavItem '软件卸载'
-    [void]$gSoft.Items.Add($btnSwUn)
+    [void]$gClean.Items.Add($btnSwUn)
     $btnSwUn.Add_Click({ Show-UninstView })
 
     # 组四：查看与导出
@@ -3671,11 +4023,12 @@ function Show-MainWindow {
     $btnElevate.TextAlign = 'MiddleLeft'
     $btnElevate.Padding = New-Object System.Windows.Forms.Padding(20, 0, 0, 0)
     $btnElevate.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnElevate.Name = 'navFoot'
     $btnElevate.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-    $btnElevate.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnElevate.ForeColor = [System.Drawing.Color]::FromArgb(120, 130, 148)
+    $btnElevate.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnElevate.ForeColor = [System.Drawing.Color]::FromArgb(186, 195, 210)
     $btnElevate.FlatAppearance.BorderSize = 0
-    $btnElevate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(237, 243, 253)
+    $btnElevate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
     $navFoot.Controls.Add($btnElevate)
 
     Layout-Nav
@@ -3683,12 +4036,126 @@ function Show-MainWindow {
     # 让标题栏先占满顶部整条宽度，导航条再占它下面的左侧，最后才是列表区
     $form.Controls.SetChildIndex($header, $form.Controls.Count - 1)
 
+    # 窗口显示后统一压深色，并让所有 ListView 表头跟着走深色主题（否则表头还是一块白）
+    $form.Add_Shown({
+            try { Set-DarkUI $form } catch { }
+            try {
+                $stack = New-Object System.Collections.Stack
+                $stack.Push($form)
+                $lvAll = New-Object System.Collections.ArrayList
+                while ($stack.Count -gt 0) {
+                    $node = $stack.Pop()
+                    foreach ($ch in @($node.Controls)) {
+                        if ($ch -is [System.Windows.Forms.ListView]) { [void]$lvAll.Add($ch) }
+                        if ($ch.HasChildren) { $stack.Push($ch) }
+                    }
+                }
+                foreach ($l in $lvAll) {
+                    if (-not $l.Visible) { continue }
+                    try { Add-DarkHeader $l } catch { try { Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('ADH ERR: ' + $_.Exception.Message) -Encoding UTF8 } catch { } }
+                    try { [DarkShellForm]::Dark($l.Handle) } catch { }
+                    try { [DarkShellForm]::HideHeader($l.Handle) } catch { }
+                }
+                # 隐藏页面里的列表不能这时动（布局未完成，改了会撑破页面）；
+                # 等那一页第一次显示出来再处理表头。
+                foreach ($pg in @($panelSys, $panelNet, $panelDiag, $panelFix, $panelPrint, $panelSnd, $panelClean, $panelUninst, $panelUpd)) {
+                    try {
+                        if ($pg -ne $null) {
+                            $pg.Add_VisibleChanged({
+                                    if ($this.Visible) {
+                                        $Script:PagePending = $this
+                                        try { if ($null -ne $Script:PageDarkTimer) { $Script:PageDarkTimer.Stop() } } catch { }
+                                        $Script:PageDarkTimer = New-Object System.Windows.Forms.Timer
+                                        $Script:PageDarkTimer.Interval = 240
+                                        $Script:PageDarkTimer.Add_Tick({
+                                                $Script:PageDarkTimer.Stop()
+                                                try { if ($null -ne $Script:PagePending) { Apply-DarkHeadersIn $Script:PagePending } } catch { }
+                                            })
+                                        $Script:PageDarkTimer.Start()
+                                    }
+                                })
+                        }
+                    } catch { }
+                }
+                try { Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('LV=' + $lvAll.Count + ' split=' + $split.SplitterDistance + ' p2h=' + $split.Panel2.Height) -Encoding UTF8 } catch { }
+            } catch { }
+            try { $form.MaximizedBounds = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea } catch { }
+
+        })
+
     # ---- 主体：左列表 右详情 ----
     $split = New-Object System.Windows.Forms.SplitContainer
     $split.Dock = 'Fill'
-    $split.BackColor = $bgColor
+    $split.BackColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+    # 左右分栏：左边体检表格，右边详情与修复动作（按用户要求改回右侧）
+    $split.Orientation = [System.Windows.Forms.Orientation]::Vertical
+    $split.FixedPanel = [System.Windows.Forms.FixedPanel]::Panel1
+    $split.Add_SizeChanged({
+            try {
+                if ($this.Width -gt 700) {
+                    $tgt = [int]($this.Width * 0.58)
+                    if ([Math]::Abs($this.SplitterDistance - $tgt) -gt 6) { $this.SplitterDistance = $tgt }
+                }
+                try { Update-MainLvCols } catch { }
+            } catch { }
+        })
+    $split.SplitterWidth = 6
+    $split.Panel1.BackColor = $bgColor
+    $split.Panel2.BackColor = $bgColor
     $form.Controls.Add($split)
     $form.Controls.SetChildIndex($split, 0)
+    $split.Visible = $false
+
+    # ---- 启动首页：没点导航之前只放品牌名，不铺空表格、不自动扫描 ----
+    $panelHome = New-Object System.Windows.Forms.Panel
+    $panelHome.Dock = 'Fill'
+    $panelHome.BackColor = $bgColor
+    $form.Controls.Add($panelHome)
+    $form.Controls.SetChildIndex($panelHome, 0)
+    $Script:PanelHome = $panelHome
+
+    $homeTlp = New-Object System.Windows.Forms.TableLayoutPanel
+    $homeTlp.Dock = 'Fill'
+    $homeTlp.ColumnCount = 1
+    $homeTlp.RowCount = 5
+    $homeTlp.BackColor = $bgColor
+    $homeTlp.CellBorderStyle = 'None'
+    [void]$homeTlp.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$homeTlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 36)))
+    [void]$homeTlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 78)))
+    [void]$homeTlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 36)))
+    [void]$homeTlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 34)))
+    [void]$homeTlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 64)))
+    $panelHome.Controls.Add($homeTlp)
+
+    $lblHomeBrand = New-Object System.Windows.Forms.Label
+    $lblHomeBrand.Text = 'CNTR'
+    $lblHomeBrand.Dock = 'Fill'
+    $lblHomeBrand.TextAlign = 'MiddleCenter'
+    $lblHomeBrand.Font = New-Object System.Drawing.Font('Segoe UI', 44, [System.Drawing.FontStyle]::Bold)
+    $lblHomeBrand.ForeColor = [System.Drawing.Color]::FromArgb(96, 165, 250)
+    $lblHomeBrand.BackColor = [System.Drawing.Color]::Transparent
+    $homeTlp.Controls.Add($lblHomeBrand, 0, 1)
+
+    $lblHomeEn = New-Object System.Windows.Forms.Label
+    $lblHomeEn.Text = 'Computer Network Troubleshooting & Repair'
+    $lblHomeEn.Dock = 'Fill'
+    $lblHomeEn.TextAlign = 'MiddleCenter'
+    $lblHomeEn.Font = New-Object System.Drawing.Font('Segoe UI', 13)
+    $lblHomeEn.ForeColor = [System.Drawing.Color]::FromArgb(214, 221, 231)
+    $lblHomeEn.BackColor = [System.Drawing.Color]::Transparent
+    $lblHomeEn.UseMnemonic = $false
+    $homeTlp.Controls.Add($lblHomeEn, 0, 2)
+
+    # 只保留中文名，下面那行「从左侧导航选择…」的提示按用户要求去掉
+    $lblHomeCn = New-Object System.Windows.Forms.Label
+    $lblHomeCn.Text = '计算机网络故障排查与修复'
+    $lblHomeCn.Dock = 'Fill'
+    $lblHomeCn.TextAlign = 'MiddleCenter'
+    $lblHomeCn.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 13)
+    $lblHomeCn.ForeColor = [System.Drawing.Color]::FromArgb(158, 167, 181)
+    $lblHomeCn.BackColor = [System.Drawing.Color]::Transparent
+    $homeTlp.Controls.Add($lblHomeCn, 0, 3)
 
     # 剪贴板助手：exe 内 Runspace 线程默认是 MTA，直接调 Clipboard.SetText 会抛
     # 「在可以调用 OLE 之前，必须将当前线程设置为单线程单元(STA)模式」，
@@ -3731,7 +4198,7 @@ public class LdClip2 {
     $sysHead.AutoSize = $false
     $sysHead.Padding = New-Object System.Windows.Forms.Padding(14, 10, 0, 0)
     $sysHead.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
-    $sysHead.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $sysHead.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $sysHead.Text = '这台电脑的硬件家底（只读，不改任何设置）'
     $panelSys.Controls.Add($sysHead)
 
@@ -3787,8 +4254,8 @@ public class LdClip2 {
     $btnSysBack.Location = New-Object System.Drawing.Point(124, 9)
     $btnSysBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnSysBack.FlatStyle = 'Flat'
-    $btnSysBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnSysBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSysBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnSysBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnSysBack.FlatAppearance.BorderSize = 0
     $btnSysBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnSysBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -3799,7 +4266,7 @@ public class LdClip2 {
     $sysTip.Text = '对着配置核对直播软件里的编码设置；点「复制全部」可以整段发给别人看'
     $sysTip.Location = New-Object System.Drawing.Point(248, 17)
     $sysTip.AutoSize = $true
-    $sysTip.ForeColor = [System.Drawing.Color]::FromArgb(110, 120, 138)
+    $sysTip.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $sysFoot.Controls.Add($sysTip)
 
     # ---- 本机网络视图：同样嵌在主窗口里，和体检列表共用一块地方 ----
@@ -3817,7 +4284,7 @@ public class LdClip2 {
     $netHead.AutoSize = $false
     $netHead.Padding = New-Object System.Windows.Forms.Padding(14, 10, 0, 0)
     $netHead.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
-    $netHead.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $netHead.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $netHead.Text = '本机网络连接情况（内网地址 · 公网出口 · 网卡 / DNS / 代理，只读）'
     $panelNet.Controls.Add($netHead)
 
@@ -3875,8 +4342,8 @@ public class LdClip2 {
     $btnNetRefresh.Location = New-Object System.Drawing.Point(124, 9)
     $btnNetRefresh.Size = New-Object System.Drawing.Size(96, 32)
     $btnNetRefresh.FlatStyle = 'Flat'
-    $btnNetRefresh.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnNetRefresh.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnNetRefresh.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnNetRefresh.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnNetRefresh.FlatAppearance.BorderSize = 0
     $btnNetRefresh.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnNetRefresh.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -3892,8 +4359,8 @@ public class LdClip2 {
     $btnNetBack.Location = New-Object System.Drawing.Point(226, 9)
     $btnNetBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnNetBack.FlatStyle = 'Flat'
-    $btnNetBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnNetBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnNetBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnNetBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnNetBack.FlatAppearance.BorderSize = 0
     $btnNetBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnNetBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -3904,7 +4371,7 @@ public class LdClip2 {
     $netTip.Text = '只读，不改任何设置。换了网络或路由器点「重新检测」；公网出口那几行要联网查，慢一点'
     $netTip.Location = New-Object System.Drawing.Point(346, 17)
     $netTip.AutoSize = $true
-    $netTip.ForeColor = [System.Drawing.Color]::FromArgb(110, 120, 138)
+    $netTip.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $netFoot.Controls.Add($netTip)
 
     # ---- 诊断修复视图：在线 ping / tcping / 网站测速 / 路由追踪 MTR / DNS 记录 ----
@@ -3932,7 +4399,7 @@ public class LdClip2 {
     $diagOut.ReadOnly = $true
     $diagOut.BorderStyle = 'None'
     $diagOut.BackColor = $cardColor
-    $diagOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $diagOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $diagOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $diagOut.WordWrap = $false
     $diagOut.HideSelection = $false
@@ -3972,8 +4439,8 @@ public class LdClip2 {
         $tb.FlatStyle = 'Flat'
         $tb.Cursor = [System.Windows.Forms.Cursors]::Hand
         $tb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
-        $tb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-        $tb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+        $tb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+        $tb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
         $tb.FlatAppearance.BorderSize = 0
         $tb.Padding = New-Object System.Windows.Forms.Padding(0)
         $tb.Add_Click({ Set-DiagMode ([string]$this.Tag) })
@@ -3989,7 +4456,7 @@ public class LdClip2 {
         $l.Text = $Text
         $l.Location = New-Object System.Drawing.Point($X, $Y)
         $l.AutoSize = $true
-        $l.ForeColor = [System.Drawing.Color]::FromArgb(90, 100, 118)
+        $l.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
         $l.Font = $diagFont
         $diagTop.Controls.Add($l)
     }
@@ -4048,12 +4515,12 @@ public class LdClip2 {
         foreach ($k in @($Script:DiagBtns.Keys)) {
             $b = $Script:DiagBtns[$k]
             if ($k -eq $Mode) {
-                $b.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+                $b.BackColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
                 $b.ForeColor = [System.Drawing.Color]::White
                 $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
             } else {
-                $b.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-                $b.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+                $b.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+                $b.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
                 $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
             }
         }
@@ -4128,7 +4595,7 @@ public class LdClip2 {
         }
         $lblDiagHint.Text = $hintText
         foreach ($tbn in @($tbTarget, $tbPort, $tbCount, $tbDtype)) {
-            if (-not $tbn.Enabled) { $tbn.BackColor = [System.Drawing.Color]::FromArgb(242, 244, 248) }
+            if (-not $tbn.Enabled) { $tbn.BackColor = [System.Drawing.Color]::FromArgb(36, 41, 51) }
         }
         # 修 bug（v1.2.1）：切到下一个工具时，把上一次的结果清掉，
         # 否则下面还挂着上一个工具的输出，看着像「点了没反应、还停在原来那页」
@@ -4168,8 +4635,8 @@ public class LdClip2 {
     $btnDiagClear.Location = New-Object System.Drawing.Point(124, 9)
     $btnDiagClear.Size = New-Object System.Drawing.Size(70, 32)
     $btnDiagClear.FlatStyle = 'Flat'
-    $btnDiagClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnDiagClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnDiagClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnDiagClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnDiagClear.FlatAppearance.BorderSize = 0
     $btnDiagClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnDiagClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -4184,8 +4651,8 @@ public class LdClip2 {
     $btnDiagBack.Location = New-Object System.Drawing.Point(200, 9)
     $btnDiagBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnDiagBack.FlatStyle = 'Flat'
-    $btnDiagBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnDiagBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnDiagBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnDiagBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnDiagBack.FlatAppearance.BorderSize = 0
     $btnDiagBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnDiagBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -4196,7 +4663,7 @@ public class LdClip2 {
     $diagTip.Text = '只读工具，不改任何设置。测出来的数字可以直接「复制结果」发给别人'
     $diagTip.Location = New-Object System.Drawing.Point(322, 17)
     $diagTip.AutoSize = $true
-    $diagTip.ForeColor = [System.Drawing.Color]::FromArgb(110, 120, 138)
+    $diagTip.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $diagFoot.Controls.Add($diagTip)
 
 
@@ -4219,7 +4686,7 @@ public class LdClip2 {
     $fixTitle.Location = New-Object System.Drawing.Point(16, 8)
     $fixTitle.AutoSize = $true
     $fixTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $fixTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $fixTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
     $fixTop.Controls.Add($fixTitle)
 
     $fixSub = New-Object System.Windows.Forms.Label
@@ -4227,16 +4694,16 @@ public class LdClip2 {
     $fixSub.Location = New-Object System.Drawing.Point(17, 36)
     $fixSub.AutoSize = $true
     $fixSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $fixSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $fixSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $fixTop.Controls.Add($fixSub)
 
     $fixAdminTip = New-Object System.Windows.Forms.Label
     if ($Script:IsAdmin) {
         $fixAdminTip.Text = '当前：管理员权限 ✓ 所有动作都能执行'
-        $fixAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $fixAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
     } else {
         $fixAdminTip.Text = '当前：普通权限 ✗ 标「需管理员」的动作跑不了，点左下角「以管理员重启」再来'
-        $fixAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $fixAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
     }
     $fixAdminTip.Location = New-Object System.Drawing.Point(17, 57)
     $fixAdminTip.AutoSize = $true
@@ -4263,7 +4730,7 @@ public class LdClip2 {
     $fixOut.ReadOnly = $true
     $fixOut.BorderStyle = 'None'
     $fixOut.BackColor = $cardColor
-    $fixOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $fixOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $fixOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $fixOut.WordWrap = $true
     $fixOut.HideSelection = $false
@@ -4558,17 +5025,17 @@ public class LdClip2 {
         $b2.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $b2.FlatAppearance.BorderSize = 1
         if ($t.Danger) {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+            $b2.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
+            $b2.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
         } elseif ($t.Reboot) {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(255, 250, 235)
+            $b2.BackColor = [System.Drawing.Color]::FromArgb(42, 36, 24)
             $b2.ForeColor = [System.Drawing.Color]::FromArgb(150, 100, 20)
             $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(240, 224, 190)
         } else {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $b2.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $b2.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $fixTip.SetToolTip($b2, ('实际执行：' + $t.Hint + $(if ($t.Admin) { '　（需要管理员）' } else { '' })))
         $b2.Add_Click({ Invoke-FixTool ([string]$this.Tag) })
@@ -4596,10 +5063,10 @@ public class LdClip2 {
         param([string]$Key)
         if (-not $Script:FixTools.Contains($Key)) { return }
         $t = $Script:FixTools[$Key]
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
-        $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
         $C5 = [System.Drawing.Color]::FromArgb(180, 110, 10)
         if ($t.Admin -and -not $Script:IsAdmin) {
             Add-FixText ('✗ ' + $t.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
@@ -4658,8 +5125,8 @@ public class LdClip2 {
     $btnFixClear.Location = New-Object System.Drawing.Point(124, 9)
     $btnFixClear.Size = New-Object System.Drawing.Size(96, 32)
     $btnFixClear.FlatStyle = 'Flat'
-    $btnFixClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnFixClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnFixClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnFixClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnFixClear.FlatAppearance.BorderSize = 0
     $btnFixClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnFixClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -4674,8 +5141,8 @@ public class LdClip2 {
     $btnFixSave.Location = New-Object System.Drawing.Point(226, 9)
     $btnFixSave.Size = New-Object System.Drawing.Size(96, 32)
     $btnFixSave.FlatStyle = 'Flat'
-    $btnFixSave.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnFixSave.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnFixSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnFixSave.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnFixSave.FlatAppearance.BorderSize = 0
     $btnFixSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnFixSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -4699,8 +5166,8 @@ public class LdClip2 {
     $btnFixBack.Location = New-Object System.Drawing.Point(328, 9)
     $btnFixBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnFixBack.FlatStyle = 'Flat'
-    $btnFixBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnFixBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnFixBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnFixBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnFixBack.FlatAppearance.BorderSize = 0
     $btnFixBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnFixBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -4711,13 +5178,13 @@ public class LdClip2 {
     $lblFixLog.Text = '执行记录同时写入「LiveDoctor-网络修复日志.txt」（在系统临时目录）'
     $lblFixLog.Location = New-Object System.Drawing.Point(452, 17)
     $lblFixLog.AutoSize = $true
-    $lblFixLog.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $lblFixLog.ForeColor = [System.Drawing.Color]::FromArgb(107, 115, 130)
     $lblFixLog.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
     $fixFoot.Controls.Add($lblFixLog)
 
     function Show-FixIntro {
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
         Add-FixText ('网络修复工具：下面 15 个按钮都是真执行，点完立刻改系统，执行完自动回读真实状态给你看结论。' + "`r`n`r`n") $C1
         Add-FixText ('  常用清理　　刷新 DNS 缓存 / 清 ARP 缓存 / 重置 WinHTTP 代理 / 关闭系统代理 / 清 PAC 自动代理' + "`r`n") $C2
         Add-FixText ('  服务与网卡　重启 DNS 客户端 / 重启 DHCP 客户端 / 重启网络服务组 / MTU 复位 1500' + "`r`n") $C2
@@ -4799,7 +5266,7 @@ public class LdClip2 {
     $printTitle.Location = New-Object System.Drawing.Point(16, 8)
     $printTitle.AutoSize = $true
     $printTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $printTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $printTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
     $printTop.Controls.Add($printTitle)
 
     $printSub = New-Object System.Windows.Forms.Label
@@ -4807,16 +5274,16 @@ public class LdClip2 {
     $printSub.Location = New-Object System.Drawing.Point(17, 36)
     $printSub.AutoSize = $true
     $printSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $printSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $printSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $printTop.Controls.Add($printSub)
 
     $printAdminTip = New-Object System.Windows.Forms.Label
     if ($Script:IsAdmin) {
         $printAdminTip.Text = '当前：管理员权限 ✓ 修复动作都能执行'
-        $printAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $printAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
     } else {
         $printAdminTip.Text = '当前：普通权限 ✗ 修复动作跑不了，先点左下「以管理员重启」'
-        $printAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $printAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
     }
     $printAdminTip.Location = New-Object System.Drawing.Point(17, 58)
     $printAdminTip.AutoSize = $true
@@ -4840,7 +5307,7 @@ public class LdClip2 {
     $printOut.ReadOnly = $true
     $printOut.BorderStyle = 'None'
     $printOut.BackColor = $cardColor
-    $printOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $printOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $printOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $printOut.WordWrap = $true
     $printOut.HideSelection = $false
@@ -5262,6 +5729,7 @@ public class LdClip2 {
 
     $Script:PrintBtnMap = @{}
     $pi = 0
+    $di = 0
     $printTip = New-Object System.Windows.Forms.ToolTip
     $printTip.AutoPopDelay = 12000
     $printTip.InitialDelay = 200
@@ -5281,19 +5749,25 @@ public class LdClip2 {
         $pb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $pb.FlatAppearance.BorderSize = 1
         if ($pt.Danger) {
-            $pb.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
-            $pb.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
-            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+            $pb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
+            $pb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
         } else {
-            $pb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $pb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $pb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $pb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $printTip.SetToolTip($pb, ('实际执行：' + $pt.Hint + $(if ($pt.Admin) { '　（需要管理员）' } else { '' })))
         $pb.Add_Click({ Invoke-PrintTool ([string]$this.Tag) })
         $Script:PrintBtnMap[$pkey] = $pb
-        $printGrid.Controls.Add($pb, ($pi % 3), [int][Math]::Floor($pi / 3))
-        $pi = $pi + 1
+        # 只读/安全的排上面两行，⚠ 危险项集中在下面两行，红色连成一片一眼能认出
+        if ($pt.Danger) {
+            $printGrid.Controls.Add($pb, ($di % 3), (2 + [int][Math]::Floor($di / 3)))
+            $di = $di + 1
+        } else {
+            $printGrid.Controls.Add($pb, ($pi % 3), [int][Math]::Floor($pi / 3))
+            $pi = $pi + 1
+        }
     }
 
     function Add-PrintText {
@@ -5315,10 +5789,10 @@ public class LdClip2 {
         param([string]$Key)
         if (-not $Script:PrintTools.Contains($Key)) { return }
         $pt = $Script:PrintTools[$Key]
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
-        $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
         if ($pt.Admin -and -not $Script:IsAdmin) {
             Add-PrintText ('✗ ' + $pt.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
             return
@@ -5375,8 +5849,8 @@ public class LdClip2 {
     $btnPrintClear.Location = New-Object System.Drawing.Point(124, 9)
     $btnPrintClear.Size = New-Object System.Drawing.Size(96, 32)
     $btnPrintClear.FlatStyle = 'Flat'
-    $btnPrintClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnPrintClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnPrintClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnPrintClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnPrintClear.FlatAppearance.BorderSize = 0
     $btnPrintClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnPrintClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -5391,8 +5865,8 @@ public class LdClip2 {
     $btnPrintSave.Location = New-Object System.Drawing.Point(226, 9)
     $btnPrintSave.Size = New-Object System.Drawing.Size(96, 32)
     $btnPrintSave.FlatStyle = 'Flat'
-    $btnPrintSave.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnPrintSave.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnPrintSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnPrintSave.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnPrintSave.FlatAppearance.BorderSize = 0
     $btnPrintSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnPrintSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -5416,8 +5890,8 @@ public class LdClip2 {
     $btnPrintBack.Location = New-Object System.Drawing.Point(328, 9)
     $btnPrintBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnPrintBack.FlatStyle = 'Flat'
-    $btnPrintBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnPrintBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnPrintBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnPrintBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnPrintBack.FlatAppearance.BorderSize = 0
     $btnPrintBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnPrintBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -5428,13 +5902,13 @@ public class LdClip2 {
     $lblPrintLog.Text = '执行记录同时写入「LiveDoctor-共享打印修复日志.txt」（在系统临时目录）'
     $lblPrintLog.Location = New-Object System.Drawing.Point(452, 17)
     $lblPrintLog.AutoSize = $true
-    $lblPrintLog.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $lblPrintLog.ForeColor = [System.Drawing.Color]::FromArgb(107, 115, 130)
     $lblPrintLog.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
     $printFoot.Controls.Add($lblPrintLog)
 
     function Show-PrintIntro {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
         Add-PrintText ('共享打印修复：12 个按钮，3 个是只读体检、9 个是真执行，点完立刻改系统并回读状态。' + "`r`n`r`n") $C1
         Add-PrintText ('  第 1 行（只读体检）　共享打印体检 / 列出打印机与共享 / 测打印服务器连通' + "`r`n") $C2
         Add-PrintText ('  第 2 行（后台与服务）　重启打印后台 / 修复后台启动项 / 修复 SMB 共享服务' + "`r`n") $C2
@@ -5581,8 +6055,8 @@ public static class AudioProbe {
     $sndStack.BackColor = $bgColor
     [void]$sndStack.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 80)))
-    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 208)))
-    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 200)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 250)))
+    [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 120)))
     [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     [void]$sndStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50)))
     $panelSnd.Controls.Add($sndStack)
@@ -5597,7 +6071,7 @@ public static class AudioProbe {
     $sndTitle.Location = New-Object System.Drawing.Point(16, 8)
     $sndTitle.AutoSize = $true
     $sndTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $sndTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $sndTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
     $sndTop.Controls.Add($sndTitle)
 
     $sndSub = New-Object System.Windows.Forms.Label
@@ -5605,16 +6079,16 @@ public static class AudioProbe {
     $sndSub.Location = New-Object System.Drawing.Point(17, 36)
     $sndSub.AutoSize = $true
     $sndSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $sndSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $sndSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $sndTop.Controls.Add($sndSub)
 
     $sndAdminTip = New-Object System.Windows.Forms.Label
     if ($Script:IsAdmin) {
         $sndAdminTip.Text = '当前：管理员权限 ✓ 改默认设备和重置格式都能执行'
-        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
     } else {
         $sndAdminTip.Text = '当前：普通权限 ✗ 修复动作跑不了，先点左下「以管理员重启」'
-        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $sndAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
     }
     $sndAdminTip.Location = New-Object System.Drawing.Point(17, 58)
     $sndAdminTip.AutoSize = $true
@@ -5626,7 +6100,7 @@ public static class AudioProbe {
     $sndLiveTip.Location = New-Object System.Drawing.Point(400, 58)
     $sndLiveTip.AutoSize = $true
     $sndLiveTip.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(107, 115, 130)
     $sndTop.Controls.Add($sndLiveTip)
 
     $sndList = New-Object System.Windows.Forms.ListView
@@ -5638,7 +6112,7 @@ public static class AudioProbe {
     $sndList.MultiSelect = $false
     $sndList.BorderStyle = 'None'
     $sndList.BackColor = $cardColor
-    $sndList.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $sndList.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $sndList.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     [void]$sndList.Columns.Add('方向', 56)
     [void]$sndList.Columns.Add('通道设备', 200)
@@ -5660,10 +6134,10 @@ public static class AudioProbe {
     $sndGrid.Dock = 'Fill'
     $sndGrid.BackColor = $bgColor
     $sndGrid.Padding = New-Object System.Windows.Forms.Padding(12, 6, 12, 4)
-    $sndGrid.ColumnCount = 6
-    $sndGrid.RowCount = 3
-    for ($ci = 0; $ci -lt 6; $ci++) { $sndGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 16.67))) | Out-Null }
-    for ($ri = 0; $ri -lt 3; $ri++) { $sndGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.3))) | Out-Null }
+    $sndGrid.ColumnCount = 4
+    $sndGrid.RowCount = 2
+    for ($ci = 0; $ci -lt 4; $ci++) { $sndGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 25))) | Out-Null }
+    for ($ri = 0; $ri -lt 2; $ri++) { $sndGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 50))) | Out-Null }
     $sndStack.Controls.Add($sndGrid, 0, 2)
 
     $sndOut = New-Object System.Windows.Forms.RichTextBox
@@ -5671,7 +6145,7 @@ public static class AudioProbe {
     $sndOut.ReadOnly = $true
     $sndOut.BorderStyle = 'None'
     $sndOut.BackColor = $cardColor
-    $sndOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $sndOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $sndOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $sndOut.WordWrap = $true
     $sndOut.HideSelection = $false
@@ -5852,7 +6326,7 @@ public static class AudioProbe {
             if ([int]$r.Rate -gt 0) { [void]$it.SubItems.Add([string]$r.Rate) } else { [void]$it.SubItems.Add('-') }
             if ([int]$r.Bits -gt 0) { [void]$it.SubItems.Add([string]$r.Bits) } else { [void]$it.SubItems.Add('-') }
             if ($r.IsDefault) { [void]$it.SubItems.Add('默认') } else { [void]$it.SubItems.Add('') }
-            if ($r.IsDefault -and [int]$r.State -ne 1) { $it.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40) }
+            if ($r.IsDefault -and [int]$r.State -ne 1) { $it.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107) }
             elseif ([int]$r.State -eq 1 -and [int]$r.Ch -eq 1) { $it.ForeColor = [System.Drawing.Color]::FromArgb(176, 108, 8) }
             $it.Tag = [string]$r.Id
             [void]$sndList.Items.Add($it)
@@ -6224,9 +6698,8 @@ public static class AudioProbe {
     if ($sorder.Count -ne @($Script:SndTools.Keys).Count -or @($sorder | Where-Object { -not $Script:SndTools.Contains($_) }).Count -gt 0) { $sorder = @($Script:SndTools.Keys) }
     # 版面：只读/安全项占前两行，三个 ⚠ 危险项统一放在第 3 行并排（6 列网格，跨 2 列或 3 列）
     $spos = @(
-        @{ C = 0; R = 0; S = 2 }, @{ C = 2; R = 0; S = 2 }, @{ C = 4; R = 0; S = 2 },
-        @{ C = 0; R = 1; S = 3 }, @{ C = 3; R = 1; S = 3 },
-        @{ C = 0; R = 2; S = 2 }, @{ C = 2; R = 2; S = 2 }, @{ C = 4; R = 2; S = 2 }
+        @{ C = 0; R = 0; S = 1 }, @{ C = 1; R = 0; S = 1 }, @{ C = 2; R = 0; S = 1 }, @{ C = 3; R = 0; S = 1 },
+        @{ C = 0; R = 1; S = 1 }, @{ C = 1; R = 1; S = 1 }, @{ C = 2; R = 1; S = 1 }, @{ C = 3; R = 1; S = 1 }
     )
     foreach ($skey in $sorder) {
         $st = $Script:SndTools[$skey]
@@ -6242,13 +6715,13 @@ public static class AudioProbe {
         $sb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $sb.FlatAppearance.BorderSize = 1
         if ($st.Danger) {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
         } else {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $sndTip.SetToolTip($sb, ('实际执行：' + $st.Hint + $(if ($st.Admin) { '　（需要管理员）' } else { '' })))
         $sb.Add_Click({ Invoke-SndTool ([string]$this.Tag) })
@@ -6258,8 +6731,8 @@ public static class AudioProbe {
             $sndGrid.SetColumnSpan($sb, [int]$pp.S)
             $sndGrid.Controls.Add($sb, [int]$pp.C, [int]$pp.R)
         } else {
-            $sndGrid.SetColumnSpan($sb, 2)
-            $sndGrid.Controls.Add($sb, ((($si - $spos.Count) % 3) * 2), 2)
+            $sndGrid.SetColumnSpan($sb, 1)
+            $sndGrid.Controls.Add($sb, (($si - $spos.Count) % 4), 1)
         }
         $si = $si + 1
     }
@@ -6268,10 +6741,10 @@ public static class AudioProbe {
         param([string]$Key)
         if (-not $Script:SndTools.Contains($Key)) { return }
         $st = $Script:SndTools[$Key]
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
-        $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
         if ($st.Admin -and -not $Script:IsAdmin) {
             Add-SndText ('✗ ' + $st.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
             return
@@ -6330,8 +6803,8 @@ public static class AudioProbe {
     $btnSndClear.Location = New-Object System.Drawing.Point(124, 9)
     $btnSndClear.Size = New-Object System.Drawing.Size(96, 32)
     $btnSndClear.FlatStyle = 'Flat'
-    $btnSndClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnSndClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSndClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnSndClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnSndClear.FlatAppearance.BorderSize = 0
     $btnSndClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnSndClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -6345,7 +6818,7 @@ public static class AudioProbe {
     $lblSndLog.Text = '执行记录同时写入「LiveDoctor-声卡检测日志.txt」（在系统临时目录）'
     $lblSndLog.Location = New-Object System.Drawing.Point(236, 17)
     $lblSndLog.AutoSize = $true
-    $lblSndLog.ForeColor = [System.Drawing.Color]::FromArgb(150, 160, 176)
+    $lblSndLog.ForeColor = [System.Drawing.Color]::FromArgb(107, 115, 130)
     $lblSndLog.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
     $sndFoot.Controls.Add($lblSndLog)
 
@@ -6380,19 +6853,19 @@ public static class AudioProbe {
                 if ($chgN -gt 0) { $pp += ('状态变化 ' + $chgN + ' 处') }
                 if ($pp.Count -eq 0) { $pp += '格式变化' }
                 $sndLiveTip.Text = ('· 设备有变化（' + ($pp -join '、') + '），已自动刷新 ' + (Get-Date).ToString('HH:mm:ss'))
-                $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+                $sndLiveTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
             } catch { }
         })
     try { $form.Add_FormClosed({ try { $sndTimer.Stop() } catch { } }) } catch { }
     $sndTimer.Start()
 
     function Show-SndIntro {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
         Add-SndText ('声卡检测：8 个按钮，2 个只读 + 6 个真执行，每个改完都立刻回读。' + "`r`n`r`n") $C1
-        Add-SndText ('  第 1 行　声卡体检（只读） / 对齐默认输出 / 对齐默认输入' + "`r`n") $C2
-        Add-SndText ('  第 2 行　重启音频服务 / 打开声音设置（只读）—— 两个各占半行' + "`r`n") $C2
-        Add-SndText ('  第 3 行　重置端点格式 ⚠ / 设为默认（选中）⚠ / 一键修好声卡通道 ⚠ —— 会动系统的都排在这一排' + "`r`n`r`n") $C2
+        Add-SndText ('  第 1 行　声卡体检（只读） / 对齐默认输出 / 对齐默认输入 / 重启音频服务' + "`r`n") $C2
+        Add-SndText ('  第 2 行　打开声音设置（只读） / 重置端点格式 ⚠ / 设为默认（选中）⚠ / 一键修好声卡通道 ⚠' + "`r`n") $C2
+        Add-SndText ('  会动系统的三个 ⚠ 都排在同一排，红底一眼能认出来；别的按钮是灰底。' + "`r`n`r`n") $C2
         Add-SndText ('  · 列表每 2 秒自动跟一次：拔插耳机、换声卡、被别的软件抢走默认设备，都不用再手点刷新；正在执行动作时自动暂停。' + "`r`n") $C2
         Add-SndText ('  · 「对齐默认输出/输入」= 把系统的默认设备指到真正在用的那个通道（名字带耳机/扬声器的可用设备优先），' + "`r`n") $C2
         Add-SndText ('    解决直播软件压根拿不到声音、或者声音去了 HDMI 却没去耳机。' + "`r`n") $C2
@@ -6441,24 +6914,24 @@ public static class AudioProbe {
     $cleanTitle.Location = New-Object System.Drawing.Point(16, 8)
     $cleanTitle.AutoSize = $true
     $cleanTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $cleanTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $cleanTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
     $cleanTop.Controls.Add($cleanTitle)
 
     $cleanSub = New-Object System.Windows.Forms.Label
-    $cleanSub.Text = '第一行只看不删；中间两行是安全的临时文件清理；下面两行带 ⚠ 的会删东西或改系统设置'
+    $cleanSub.Text = '上面三行只看不删、或只清临时文件缓存；最下面一排带 ⚠ 的会删东西或改系统设置，绿的是只清临时文件的一键安全清理'
     $cleanSub.Location = New-Object System.Drawing.Point(17, 36)
     $cleanSub.AutoSize = $true
     $cleanSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $cleanSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $cleanSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $cleanTop.Controls.Add($cleanSub)
 
     $cleanAdminTip = New-Object System.Windows.Forms.Label
     if ($Script:IsAdmin) {
         $cleanAdminTip.Text = '当前：管理员权限 ✓ 全部清理动作都能执行'
-        $cleanAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $cleanAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
     } else {
         $cleanAdminTip.Text = '当前：普通权限 ✗ Windows 目录与回收站清不了，先点左下「以管理员重启」'
-        $cleanAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $cleanAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
     }
     $cleanAdminTip.Location = New-Object System.Drawing.Point(17, 58)
     $cleanAdminTip.AutoSize = $true
@@ -6466,23 +6939,46 @@ public static class AudioProbe {
     $cleanTop.Controls.Add($cleanAdminTip)
 
     $cleanGrid = New-Object System.Windows.Forms.TableLayoutPanel
-    $cleanGrid.Dock = 'Top'
-    $cleanGrid.Height = 268
+    $cleanGrid.Dock = 'Fill'
     $cleanGrid.BackColor = $bgColor
-    $cleanGrid.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 6)
+    $cleanGrid.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 4)
     $cleanGrid.ColumnCount = 3
-    $cleanGrid.RowCount = 5
+    $cleanGrid.RowCount = 3
     $cleanGrid.CellBorderStyle = 'None'
     for ($ci = 0; $ci -lt 3; $ci++) { $cleanGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 33.3))) | Out-Null }
-    for ($ri = 0; $ri -lt 5; $ri++) { $cleanGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 20))) | Out-Null }
-    $panelClean.Controls.Add($cleanGrid)
+    for ($ri = 0; $ri -lt 3; $ri++) { $cleanGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.3))) | Out-Null }
+    # 上半：安全的清理动作（3 列）；下半：带 ⚠ / 一键安全（红绿同排）
+    $cleanBtns = New-Object System.Windows.Forms.TableLayoutPanel
+    $cleanBtns.Dock = 'Top'
+    $cleanBtns.Height = 212
+    $cleanBtns.ColumnCount = 1
+    $cleanBtns.RowCount = 2
+    $cleanBtns.BackColor = $bgColor
+    $cleanBtns.CellBorderStyle = 'None'
+    $cleanBtns.Margin = New-Object System.Windows.Forms.Padding(0)
+    [void]$cleanBtns.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$cleanBtns.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 154)))
+    [void]$cleanBtns.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 58)))
+    $cleanBtns.Controls.Add($cleanGrid, 0, 0)
+
+    $cleanDanger = New-Object System.Windows.Forms.TableLayoutPanel
+    $cleanDanger.Dock = 'Fill'
+    $cleanDanger.BackColor = $bgColor
+    $cleanDanger.Padding = New-Object System.Windows.Forms.Padding(12, 2, 12, 8)
+    $cleanDanger.ColumnCount = 5
+    $cleanDanger.RowCount = 1
+    $cleanDanger.CellBorderStyle = 'None'
+    for ($ci = 0; $ci -lt 5; $ci++) { $cleanDanger.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 20))) | Out-Null }
+    [void]$cleanDanger.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    $cleanBtns.Controls.Add($cleanDanger, 0, 1)
+    $panelClean.Controls.Add($cleanBtns)
 
     $cleanOut = New-Object System.Windows.Forms.RichTextBox
     $cleanOut.Dock = 'Fill'
     $cleanOut.ReadOnly = $true
     $cleanOut.BorderStyle = 'None'
     $cleanOut.BackColor = $cardColor
-    $cleanOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $cleanOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $cleanOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $cleanOut.WordWrap = $true
     $cleanOut.HideSelection = $false
@@ -7039,8 +7535,8 @@ public static class AudioProbe {
     }
 
     function Show-CleanIntro {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
         Add-CleanText ('系统清理：只管两件事 —— 清临时文件、清 C 盘垃圾。每个按钮点下去都真删，删完回读「清前 → 清后」。' + "`r`n`r`n") $C1
         Add-CleanText ('推荐顺序' + "`r`n") $C1
         Add-CleanText ('  1) 先点「C 盘空间概况」看还剩多少，再点「扫描可清理项」看能腾多少' + "`r`n") $C2
@@ -7073,10 +7569,10 @@ public static class AudioProbe {
         param([string]$Key)
         if (-not $Script:CleanTools.Contains($Key)) { return }
         $ct = $Script:CleanTools[$Key]
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
-        $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
         if ($ct.Admin -and -not $Script:IsAdmin) {
             Add-CleanText ('✗ ' + $ct.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
             return
@@ -7133,22 +7629,26 @@ public static class AudioProbe {
         $cb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $cb.FlatAppearance.BorderSize = 1
         if ($ckey -eq 'cleanonesafe') {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(235, 246, 238)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(22, 110, 58)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(196, 226, 204)
+            $cb.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
+            $cb.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 90, 70)
         } elseif ($ct.Danger) {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+            $cb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
+            $cb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
         } else {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $cb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $cb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $cleanTip.SetToolTip($cb, ('实际执行：' + $ct.Hint + $(if ($ct.Admin) { '　（需要管理员）' } else { '' })))
         $cb.Add_Click({ Invoke-CleanTool ([string]$this.Tag) })
         $Script:CleanBtnMap[$ckey] = $cb
-        $cleanGrid.Controls.Add($cb, ($pi % 3), [int][Math]::Floor($pi / 3))
+        if ($pi -lt 9) {
+            $cleanGrid.Controls.Add($cb, ($pi % 3), [int][Math]::Floor($pi / 3))
+        } else {
+            $cleanDanger.Controls.Add($cb, ($pi - 9), 0)
+        }
         $pi = $pi + 1
     }
 
@@ -7177,8 +7677,8 @@ public static class AudioProbe {
     $btnCleanClear.Location = New-Object System.Drawing.Point(124, 9)
     $btnCleanClear.Size = New-Object System.Drawing.Size(96, 32)
     $btnCleanClear.FlatStyle = 'Flat'
-    $btnCleanClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnCleanClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnCleanClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnCleanClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnCleanClear.FlatAppearance.BorderSize = 0
     $btnCleanClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnCleanClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -7193,8 +7693,8 @@ public static class AudioProbe {
     $btnCleanSave.Location = New-Object System.Drawing.Point(226, 9)
     $btnCleanSave.Size = New-Object System.Drawing.Size(96, 32)
     $btnCleanSave.FlatStyle = 'Flat'
-    $btnCleanSave.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnCleanSave.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnCleanSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnCleanSave.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnCleanSave.FlatAppearance.BorderSize = 0
     $btnCleanSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnCleanSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -7218,8 +7718,8 @@ public static class AudioProbe {
     $btnCleanBack.Location = New-Object System.Drawing.Point(328, 9)
     $btnCleanBack.Size = New-Object System.Drawing.Size(110, 32)
     $btnCleanBack.FlatStyle = 'Flat'
-    $btnCleanBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnCleanBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnCleanBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnCleanBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnCleanBack.FlatAppearance.BorderSize = 0
     $btnCleanBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnCleanBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -7279,7 +7779,7 @@ public static class AudioProbe {
     [void]$uninstStack.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 64)))
     [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 118)))
+    [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 150)))
     [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 76)))
     [void]$uninstStack.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 84)))
     $panelUninst.Controls.Add($uninstStack)
@@ -7295,7 +7795,7 @@ public static class AudioProbe {
     $uninstTitle.Location = New-Object System.Drawing.Point(16, 6)
     $uninstTitle.AutoSize = $true
     $uninstTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $uninstTitle.ForeColor = [System.Drawing.Color]::FromArgb(28, 38, 56)
+    $uninstTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
     $uninstTopWrap.Controls.Add($uninstTitle)
 
     $uninstSub = New-Object System.Windows.Forms.Label
@@ -7303,16 +7803,16 @@ public static class AudioProbe {
     $uninstSub.Location = New-Object System.Drawing.Point(17, 32)
     $uninstSub.AutoSize = $true
     $uninstSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
-    $uninstSub.ForeColor = [System.Drawing.Color]::FromArgb(118, 128, 146)
+    $uninstSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $uninstTopWrap.Controls.Add($uninstSub)
 
     $uninstAdminTip = New-Object System.Windows.Forms.Label
     if ($Script:IsAdmin) {
         $uninstAdminTip.Text = '管理员权限 ✓ 能卸 HKLM 里登记的软件、能删它的注册表项'
-        $uninstAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(16, 130, 80)
+        $uninstAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
     } else {
         $uninstAdminTip.Text = '普通权限 ✗ 只能看和扫；卸载与清注册表要管理员，先点左下「以管理员重启」'
-        $uninstAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+        $uninstAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
     }
     $uninstAdminTip.Location = New-Object System.Drawing.Point(17, 47)
     $uninstAdminTip.AutoSize = $true
@@ -7356,7 +7856,7 @@ public static class AudioProbe {
     $swOut.ReadOnly = $true
     $swOut.BorderStyle = 'None'
     $swOut.BackColor = $cardColor
-    $swOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $swOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $swOut.Font = New-Object System.Drawing.Font('Consolas', 9)
     $swOut.WordWrap = $true
     $swOut.HideSelection = $false
@@ -7420,10 +7920,10 @@ public static class AudioProbe {
     $uninstTip = New-Object System.Windows.Forms.ToolTip
     $Script:SwBtnMap = @{}
 
-    $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-    $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-    $C3 = [System.Drawing.Color]::FromArgb(16, 130, 80)
-    $C4 = [System.Drawing.Color]::FromArgb(190, 40, 40)
+    $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+    $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+    $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+    $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
 
     function Add-SwText {
         param($Text, $Color)
@@ -8051,17 +8551,17 @@ public static class AudioProbe {
         $sb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $sb.FlatAppearance.BorderSize = 1
         if ($sk -eq 'swaio') {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(235, 246, 238)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(22, 110, 58)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(196, 226, 204)
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 90, 70)
         } elseif ($st.Danger) {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(253, 242, 242)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(166, 40, 40)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(238, 203, 203)
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
         } else {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $sb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $sb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $uninstTip.SetToolTip($sb, ('实际执行：' + $st.Hint + $(if ($st.Admin) { '　（需要管理员）' } else { '' })))
         $sb.Add_Click({ Invoke-SwTool ([string]$this.Tag) })
@@ -8096,8 +8596,8 @@ public static class AudioProbe {
     $btnSwClear.Location = New-Object System.Drawing.Point(110, 46)
     $btnSwClear.Size = New-Object System.Drawing.Size(82, 28)
     $btnSwClear.FlatStyle = 'Flat'
-    $btnSwClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnSwClear.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSwClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnSwClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnSwClear.FlatAppearance.BorderSize = 0
     $btnSwClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnSwClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -8109,8 +8609,8 @@ public static class AudioProbe {
     $btnSwSave.Location = New-Object System.Drawing.Point(198, 46)
     $btnSwSave.Size = New-Object System.Drawing.Size(82, 28)
     $btnSwSave.FlatStyle = 'Flat'
-    $btnSwSave.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnSwSave.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSwSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnSwSave.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnSwSave.FlatAppearance.BorderSize = 0
     $btnSwSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnSwSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -8135,8 +8635,8 @@ public static class AudioProbe {
     $btnSwBack.Location = New-Object System.Drawing.Point(286, 46)
     $btnSwBack.Size = New-Object System.Drawing.Size(100, 28)
     $btnSwBack.FlatStyle = 'Flat'
-    $btnSwBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnSwBack.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
+    $btnSwBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnSwBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $btnSwBack.FlatAppearance.BorderSize = 0
     $btnSwBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnSwBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
@@ -8175,6 +8675,24 @@ public static class AudioProbe {
         }
         $swOut.SelectionStart = 0
         $swOut.ScrollToCaret()
+        # 软件清单有时候还按旧高度撑出去，把下面的输出框盖掉；这里按父容器再贴一次
+        try {
+            $pw0 = $swList.Parent
+            $swList.Dock = [System.Windows.Forms.DockStyle]::None
+            if ($null -ne $pw0) { $swList.Bounds = New-Object System.Drawing.Rectangle(0, 28, $pw0.ClientSize.Width, [Math]::Max(80, ($pw0.ClientSize.Height - 28))) }
+            Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('SWFIT1 parent=' + $pw0.GetType().Name + ' pw=' + $pw0.Width + ' ph=' + $pw0.Height + ' lv=' + $swList.Bounds) -Encoding UTF8
+            $Script:SwFitTimer = New-Object System.Windows.Forms.Timer
+            $Script:SwFitTimer.Interval = 240
+            $Script:SwFitTimer.Add_Tick({
+                    try {
+                        $pwx = $swList.Parent
+                        if ($null -ne $pwx) { $swList.Bounds = New-Object System.Drawing.Rectangle(0, 28, $pwx.ClientSize.Width, [Math]::Max(80, ($pwx.ClientSize.Height - 28))) }
+                        Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('SWFIT2 parent=' + $pwx.Width + 'x' + $pwx.Height + ' lv=' + $swList.Bounds) -Encoding UTF8
+                    } catch { }
+                    $Script:SwFitTimer.Stop()
+                })
+            $Script:SwFitTimer.Start()
+        } catch { }
     }
 
     # ================= 检查更新（脚本级热更新） =================
@@ -8218,7 +8736,7 @@ public static class AudioProbe {
     $updTip = New-Object System.Windows.Forms.Label
     $updTip.Text = '当前运行：' + $(if ($env:LIVEDOCTOR_SOURCE -like 'external*') { '外置脚本（热更新已生效）' } else { 'exe 内置脚本' })
     $updTip.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-    $updTip.ForeColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    $updTip.ForeColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
     $updTip.AutoSize = $true
     $updTip.Location = New-Object System.Drawing.Point(18, 62)
     $updTop.Controls.Add($updTip)
@@ -8240,7 +8758,7 @@ public static class AudioProbe {
     $updOut.ReadOnly = $true
     $updOut.BorderStyle = 'None'
     $updOut.BackColor = $cardColor
-    $updOut.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $updOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $updOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
     $updOut.WordWrap = $true
     $updOut.HideSelection = $false
@@ -8309,8 +8827,8 @@ public static class AudioProbe {
     }
 
     function Show-UpdIntro {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
         Add-UpdText ('检查更新（热更新）：程序从 GitHub 拉一个 version.json，发现比本地新就把新脚本下下来，' + "`r`n") $C1
         Add-UpdText ('存到自己的更新目录里，下次启动自动用新版——不用重装、不用替换 exe、不需要管理员。' + "`r`n`r`n") $C1
         Add-UpdText ('  · 只更新脚本（界面、检测项、修复动作全在脚本里），exe 外壳不动，所以更新只要几秒。' + "`r`n") $C2
@@ -8321,10 +8839,10 @@ public static class AudioProbe {
     }
 
     function Invoke-UpdCheck {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $CG = [System.Drawing.Color]::FromArgb(22, 128, 61)
-        $CR = [System.Drawing.Color]::FromArgb(180, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $CG = [System.Drawing.Color]::FromArgb(52, 211, 153)
+        $CR = [System.Drawing.Color]::FromArgb(239, 107, 107)
         Add-UpdText ('▶ 检查更新　' + (Get-Date -Format 'HH:mm:ss') + "`r`n") $C1
         Add-UpdText ('   实际执行：依次请求 version.json（GitHub 原站 → ghproxy → gitmirror），首个成功的就用它' + "`r`n") $C2
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -8353,10 +8871,10 @@ public static class AudioProbe {
     }
 
     function Invoke-UpdApply {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $CG = [System.Drawing.Color]::FromArgb(22, 128, 61)
-        $CR = [System.Drawing.Color]::FromArgb(180, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $CG = [System.Drawing.Color]::FromArgb(52, 211, 153)
+        $CR = [System.Drawing.Color]::FromArgb(239, 107, 107)
         Add-UpdText ('▶ 立即更新　' + (Get-Date -Format 'HH:mm:ss') + "`r`n") $C1
         $res = $Script:UpdLast
         if ($null -eq $res -or -not $res.Ok) {
@@ -8435,10 +8953,10 @@ public static class AudioProbe {
     }
 
     function Invoke-UpdRollback {
-        $C1 = [System.Drawing.Color]::FromArgb(20, 72, 150)
-        $C2 = [System.Drawing.Color]::FromArgb(110, 120, 138)
-        $CG = [System.Drawing.Color]::FromArgb(22, 128, 61)
-        $CR = [System.Drawing.Color]::FromArgb(180, 40, 40)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $CG = [System.Drawing.Color]::FromArgb(52, 211, 153)
+        $CR = [System.Drawing.Color]::FromArgb(239, 107, 107)
         Add-UpdText ('▶ 从内置恢复　' + (Get-Date -Format 'HH:mm:ss') + "`r`n") $C1
         Add-UpdText ('   实际执行：删掉外置热更新脚本，让 exe 回到自己肚子里那版' + "`r`n") $C2
         $gone = @()
@@ -8461,23 +8979,24 @@ public static class AudioProbe {
         $exe = ''
         try { $exe = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { }
         if (-not $exe -or -not (Test-Path -LiteralPath $exe)) {
-            $exe = Join-Path $env:LIVEDOCTOR_ROOT '网络故障排查.exe'
+            $exe = Join-Path $env:LIVEDOCTOR_ROOT 'CNTR.exe'
         }
         if (-not (Test-Path -LiteralPath $exe)) {
-            Add-UpdText ('   结论：找不到 exe 自己的路径，手动关掉再打开就行' + "`r`n") ([System.Drawing.Color]::FromArgb(180, 40, 40))
+            Add-UpdText ('   结论：找不到 exe 自己的路径，手动关掉再打开就行' + "`r`n") ([System.Drawing.Color]::FromArgb(239, 107, 107))
             return
         }
         Start-Process -FilePath $exe
         $form.Close()
     }
 
+    # 第一排只放查看/回滚类，两个绿色动作统一挪到第二排并排
     $updBtns = @(
         @{ Text = '检查更新'; Action = 'check' },
-        @{ Text = '立即更新'; Action = 'apply' },
         @{ Text = '从内置恢复'; Action = 'rollback' },
         @{ Text = '打开 GitHub 页面'; Action = 'gh' },
-        @{ Text = '打开更新目录'; Action = 'dir' },
-        @{ Text = '重启程序生效'; Action = 'restart' }
+        @{ Text = '立即更新'; Action = 'apply' },
+        @{ Text = '重启程序生效'; Action = 'restart' },
+        @{ Text = '打开更新目录'; Action = 'dir' }
     )
     $ui2 = 0
     foreach ($spec in $updBtns) {
@@ -8491,13 +9010,13 @@ public static class AudioProbe {
         $b2.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $b2.FlatAppearance.BorderSize = 1
         if ($spec.Action -eq 'apply' -or $spec.Action -eq 'restart') {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(235, 246, 238)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(22, 110, 58)
+            $b2.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
+            $b2.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
             $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(198, 228, 208)
         } else {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(46, 56, 76)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(226, 232, 242)
+            $b2.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $b2.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         }
         $b2.Add_Click({
             $act = [string]$this.Tag
@@ -8517,7 +9036,7 @@ public static class AudioProbe {
                     'restart' { Restart-UpdApp }
                 }
             } catch {
-                Add-UpdText ('   执行异常：' + $_.Exception.Message + "`r`n") ([System.Drawing.Color]::FromArgb(180, 40, 40))
+                Add-UpdText ('   执行异常：' + $_.Exception.Message + "`r`n") ([System.Drawing.Color]::FromArgb(239, 107, 107))
             } finally {
                 $this.Text = $old
                 $this.Enabled = $true
@@ -8533,7 +9052,7 @@ public static class AudioProbe {
     $btnUpdCopy.Size = New-Object System.Drawing.Size(104, 30)
     $btnUpdCopy.FlatStyle = 'Flat'
     $btnUpdCopy.FlatAppearance.BorderSize = 0
-    $btnUpdCopy.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    $btnUpdCopy.BackColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
     $btnUpdCopy.ForeColor = [System.Drawing.Color]::White
     $btnUpdCopy.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     $btnUpdCopy.Cursor = [System.Windows.Forms.Cursors]::Hand
@@ -8546,8 +9065,8 @@ public static class AudioProbe {
     $btnUpdClear.Size = New-Object System.Drawing.Size(96, 30)
     $btnUpdClear.FlatStyle = 'Flat'
     $btnUpdClear.FlatAppearance.BorderSize = 0
-    $btnUpdClear.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnUpdClear.ForeColor = [System.Drawing.Color]::FromArgb(90, 100, 118)
+    $btnUpdClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnUpdClear.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
     $btnUpdClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     $btnUpdClear.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnUpdClear.Add_Click({ $updOut.Clear() })
@@ -8559,8 +9078,8 @@ public static class AudioProbe {
     $btnUpdSave.Size = New-Object System.Drawing.Size(96, 30)
     $btnUpdSave.FlatStyle = 'Flat'
     $btnUpdSave.FlatAppearance.BorderSize = 0
-    $btnUpdSave.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnUpdSave.ForeColor = [System.Drawing.Color]::FromArgb(90, 100, 118)
+    $btnUpdSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnUpdSave.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
     $btnUpdSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     $btnUpdSave.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnUpdSave.Add_Click({
@@ -8579,8 +9098,8 @@ public static class AudioProbe {
     $btnUpdBack.Size = New-Object System.Drawing.Size(110, 30)
     $btnUpdBack.FlatStyle = 'Flat'
     $btnUpdBack.FlatAppearance.BorderSize = 0
-    $btnUpdBack.BackColor = [System.Drawing.Color]::FromArgb(249, 250, 253)
-    $btnUpdBack.ForeColor = [System.Drawing.Color]::FromArgb(90, 100, 118)
+    $btnUpdBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnUpdBack.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
     $btnUpdBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     $btnUpdBack.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btnUpdBack.Add_Click({ Show-MainView })
@@ -8644,6 +9163,17 @@ public static class AudioProbe {
     }
 
     # 四块视图互斥显示：体检列表 / 本机配置 / 本机网络 / 诊断修复
+    function Update-MainLvCols {
+        try {
+            $w = $lv.ClientSize.Width
+            if ($w -gt 340) {
+                $need = [int]($w - 66 - 72 - 158 - 8)
+                if ($need -lt 110) { $need = 110 }
+                if ([Math]::Abs($lv.Columns[3].Width - $need) -gt 4) { $lv.Columns[3].Width = $need }
+            }
+        } catch { }
+    }
+
     function Show-MainView {
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
         if ($panelSnd.Visible) { $panelSnd.Visible = $false }
@@ -8655,6 +9185,13 @@ public static class AudioProbe {
         if ($panelNet.Visible) { $panelNet.Visible = $false }
         if ($panelDiag.Visible) { $panelDiag.Visible = $false }
         if (-not $split.Visible) { $split.Visible = $true }
+        # 主列表平时藏在分栏里，启动时不可见，所以深色列头要等它第一次露面再补
+        try {
+            Add-DarkHeader $lv
+            [DarkShellForm]::Dark($lv.Handle)
+            [DarkShellForm]::HideHeader($lv.Handle)
+        } catch { }
+        Update-MainLvCols
         Set-NavActive $null
     }
 
@@ -8675,8 +9212,8 @@ public static class AudioProbe {
                     $lastSec = $r.S
                     $hd = New-Object System.Windows.Forms.ListViewItem(('■ ' + $r.S))
                     [void]$hd.SubItems.Add('')
-                    $hd.ForeColor = [System.Drawing.Color]::FromArgb(25, 70, 150)
-                    $hd.BackColor = [System.Drawing.Color]::FromArgb(236, 243, 255)
+                    $hd.ForeColor = [System.Drawing.Color]::FromArgb(96, 165, 250)
+                    $hd.BackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
                     [void]$sysLv.Items.Add($hd)
                 }
                 $it = New-Object System.Windows.Forms.ListViewItem($r.K)
@@ -8705,7 +9242,7 @@ public static class AudioProbe {
             $netLv.Items.Clear()
             $hd0 = New-Object System.Windows.Forms.ListViewItem('● 正在读取…')
             [void]$hd0.SubItems.Add('本机地址和网卡信息马上出来；公网出口要联网查一下，最多几秒')
-            $hd0.ForeColor = [System.Drawing.Color]::FromArgb(25, 70, 150)
+            $hd0.ForeColor = [System.Drawing.Color]::FromArgb(96, 165, 250)
             [void]$netLv.Items.Add($hd0)
             $netLv.Refresh()
             [System.Windows.Forms.Application]::DoEvents()
@@ -8718,8 +9255,8 @@ public static class AudioProbe {
                     $lastSec = $r.S
                     $hd = New-Object System.Windows.Forms.ListViewItem(('■ ' + $r.S))
                     [void]$hd.SubItems.Add('')
-                    $hd.ForeColor = [System.Drawing.Color]::FromArgb(25, 70, 150)
-                    $hd.BackColor = [System.Drawing.Color]::FromArgb(236, 243, 255)
+                    $hd.ForeColor = [System.Drawing.Color]::FromArgb(96, 165, 250)
+                    $hd.BackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
                     [void]$netLv.Items.Add($hd)
                 }
                 $it = New-Object System.Windows.Forms.ListViewItem($r.K)
@@ -8783,31 +9320,33 @@ public static class AudioProbe {
     $tlp.Padding = New-Object System.Windows.Forms.Padding(10, 8, 10, 8)
     $tlp.BackColor = $bgColor
     [void]$tlp.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 30)))
-    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 168)))
     [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 28)))
-    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50)))
-    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 52)))
-    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 42)))
+    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 26)))
+    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 46)))
+    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 44)))
+    [void]$tlp.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 45)))
     $detailWrap.Controls.Add($tlp)
 
     $lblDetailTitle = New-Object System.Windows.Forms.Label
     $lblDetailTitle.Text = '选中左侧任意一项查看详情'
     $lblDetailTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblDetailTitle.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $lblDetailTitle.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $lblDetailTitle.Dock = 'Fill'
     $lblDetailTitle.TextAlign = 'MiddleLeft'
     $lblDetailTitle.AutoEllipsis = $true
     $tlp.Controls.Add($lblDetailTitle, 0, 0)
 
-    $tbDetail = New-Object System.Windows.Forms.TextBox
-    $tbDetail.Multiline = $true
+    $tbDetail = New-Object System.Windows.Forms.RichTextBox
     $tbDetail.ReadOnly = $true
-    $tbDetail.ScrollBars = 'Vertical'
+    $tbDetail.ScrollBars = 'None'
     $tbDetail.Dock = 'Fill'
-    $tbDetail.BorderStyle = 'FixedSingle'
-    $tbDetail.BackColor = $cardColor
-    $tbDetail.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $tbDetail.BorderStyle = 'None'
+    $tbDetail.DetectUrls = $false
+    $tbDetail.BackColor = [System.Drawing.Color]::FromArgb(19, 22, 28)
+    $tbDetail.ForeColor = [System.Drawing.Color]::FromArgb(216, 222, 232)
+    $tbDetail.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+    $tbDetail.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
     $tbDetail.Text = '点左侧任意一项，这里显示完整检测结果与修复动作。'
     $tlp.Controls.Add($tbDetail, 0, 1)
 
@@ -8816,7 +9355,7 @@ public static class AudioProbe {
     $lblFixTitle.Dock = 'Fill'
     $lblFixTitle.TextAlign = 'MiddleLeft'
     $lblFixTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
-    $lblFixTitle.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+    $lblFixTitle.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
     $tlp.Controls.Add($lblFixTitle, 0, 2)
 
     $btnFix = New-Object System.Windows.Forms.Button
@@ -8825,8 +9364,8 @@ public static class AudioProbe {
     $btnFix.Enabled = $false
     $btnFix.FlatStyle = 'Flat'
     $btnFix.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(203, 210, 222)
-    $btnFix.ForeColor = [System.Drawing.Color]::FromArgb(110, 120, 138)
+    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(36, 41, 51)
+    $btnFix.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
     $btnFix.FlatAppearance.BorderSize = 0
     $btnFix.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
     $tlp.Controls.Add($btnFix, 0, 3)
@@ -8834,18 +9373,18 @@ public static class AudioProbe {
     $lblFixDesc = New-Object System.Windows.Forms.Label
     $lblFixDesc.Text = ''
     $lblFixDesc.Dock = 'Fill'
-    $lblFixDesc.ForeColor = [System.Drawing.Color]::FromArgb(100, 110, 128)
+    $lblFixDesc.ForeColor = [System.Drawing.Color]::FromArgb(150, 159, 175)
     $tlp.Controls.Add($lblFixDesc, 0, 4)
 
-    $tbLog = New-Object System.Windows.Forms.TextBox
-    $tbLog.Multiline = $true
+    $tbLog = New-Object System.Windows.Forms.RichTextBox
     $tbLog.ReadOnly = $true
-    $tbLog.ScrollBars = 'Vertical'
+    $tbLog.ScrollBars = 'None'
     $tbLog.Dock = 'Fill'
-    $tbLog.BorderStyle = 'FixedSingle'
-    $tbLog.BackColor = [System.Drawing.Color]::FromArgb(250, 250, 252)
+    $tbLog.BorderStyle = 'None'
+    $tbLog.DetectUrls = $false
+    $tbLog.BackColor = [System.Drawing.Color]::FromArgb(15, 17, 21)
     $tbLog.Font = New-Object System.Drawing.Font('Consolas', 8.5)
-    $tbLog.ForeColor = [System.Drawing.Color]::FromArgb(90, 100, 118)
+    $tbLog.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
     $tbLog.Text = ''
     $tlp.Controls.Add($tbLog, 0, 5)
 
@@ -8859,9 +9398,9 @@ public static class AudioProbe {
             $txt = ''
             $col = [System.Drawing.Color]::Gray
             switch ($r.Status) {
-                'OK'   { $txt = '● 正常'; $col = [System.Drawing.Color]::FromArgb(22, 140, 74) }
+                'OK'   { $txt = '● 正常'; $col = [System.Drawing.Color]::FromArgb(74, 222, 128) }
                 'WARN' { $txt = '▲ 警告'; $col = [System.Drawing.Color]::FromArgb(200, 120, 10) }
-                'FAIL' { $txt = '■ 异常'; $col = [System.Drawing.Color]::FromArgb(190, 40, 40) }
+                'FAIL' { $txt = '■ 异常'; $col = [System.Drawing.Color]::FromArgb(239, 107, 107) }
                 'INFO' { $txt = '○ 信息'; $col = [System.Drawing.Color]::FromArgb(90, 110, 150) }
             }
             $it = New-Object System.Windows.Forms.ListViewItem($txt)
@@ -8930,9 +9469,9 @@ public static class AudioProbe {
                     $btnFix.Text = $fx.Label
                     $btnFix.Tag = $r.Id
                     $btnFix.Enabled = $true
-                    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+                    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(52, 211, 153)
                     $btnFix.ForeColor = [System.Drawing.Color]::White
-                    $btnFix.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+                    $btnFix.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 211, 153)
                     $lblFixDesc.Text = $fx.Desc
                     if ($fx.NeedAdmin -and -not $Script:IsAdmin) {
                         $lblFixDesc.Text = $fx.Desc + '（当前不是管理员，点右下角「以管理员重启」后再来一次）'
@@ -8940,8 +9479,8 @@ public static class AudioProbe {
                 } else {
                     $btnFix.Tag = $null
                     $btnFix.Enabled = $false
-                    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(203, 210, 222)
-                    $btnFix.ForeColor = [System.Drawing.Color]::FromArgb(110, 120, 138)
+                    $btnFix.BackColor = [System.Drawing.Color]::FromArgb(36, 41, 51)
+                    $btnFix.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
                     # 没有自动修复动作，不等于这一项没问题：异常项得直说需要人工处理
                     if ($r.Status -eq 'OK') {
                         $btnFix.Text = '该项无需修复'
@@ -9068,8 +9607,16 @@ public static class AudioProbe {
 
     # 提权重启
     if ($Script:IsAdmin) {
-        $btnElevate.Enabled = $false
-        $btnElevate.Text = '已是管理员'
+        # 不能用 Enabled=$false：WinForms 禁用态按钮的文本会被系统画成灰色，
+        # ForeColor 根本不起作用，这就是之前改色看不到效果的原因。
+        # 保持可用态、只把外观改成「已具备权限」的绿色，点击不做事即可。
+        $btnElevate.Enabled = $true
+        $btnElevate.Text = '✓ 已是管理员'
+        $btnElevate.ForeColor = [System.Drawing.Color]::FromArgb(94, 208, 145)
+        $btnElevate.Cursor = [System.Windows.Forms.Cursors]::Default
+        $btnElevate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(26, 34, 30)
+        $btnElevate.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(26, 34, 30)
+        $btnElevate.Add_Click({ })
     } else {
         $btnElevate.Add_Click({
                 try {
@@ -9087,7 +9634,7 @@ public static class AudioProbe {
                     }
                     $form.Close()
                 } catch {
-                    [System.Windows.Forms.MessageBox]::Show(('提权失败：' + $_.Exception.Message + "`r`n`r`n也可以右键「网络故障排查.exe」，选择「以管理员身份运行」。"), '需要管理员权限', 'OK', 'Warning') | Out-Null
+                    [System.Windows.Forms.MessageBox]::Show(('提权失败：' + $_.Exception.Message + "`r`n`r`n也可以右键「CNTR.exe」，选择「以管理员身份运行」。"), '需要管理员权限', 'OK', 'Warning') | Out-Null
                 }
             })
     }
@@ -9515,7 +10062,7 @@ public static class AudioProbe {
         $lf.Text = $Title
         $lf.Size = New-Object System.Drawing.Size(460, 250)
         $lf.StartPosition = 'CenterParent'
-        $lf.BackColor = [System.Drawing.Color]::FromArgb(245, 246, 250)
+        $lf.BackColor = [System.Drawing.Color]::FromArgb(15, 17, 21)
         $lf.Font = $fontMain
         $lf.TopMost = $true
 
@@ -9538,14 +10085,14 @@ public static class AudioProbe {
         $lvl.Location = New-Object System.Drawing.Point(18, 94)
         $lvl.Size = New-Object System.Drawing.Size(420, 30)
         $lvl.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
-        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(30, 38, 55)
+        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
         $lf.Controls.Add($lvl)
 
         $lvHint = New-Object System.Windows.Forms.Label
         $lvHint.Text = ''
         $lvHint.Location = New-Object System.Drawing.Point(18, 126)
         $lvHint.Size = New-Object System.Drawing.Size(420, 58)
-        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(100, 110, 128)
+        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(150, 159, 175)
         $lf.Controls.Add($lvHint)
 
         $meter = $null
@@ -9564,7 +10111,7 @@ public static class AudioProbe {
         }
         if ($meterErr -ne '') {
             $lvHint.Text = '无法直接录音（' + $meterErr + '），已退回系统电平读数，可能一直显示 0。'
-            $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+            $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
         }
 
         # 用哈希表保存跨 tick 的状态：事件回调里给普通局部变量赋值不会保留
@@ -9597,20 +10144,20 @@ public static class AudioProbe {
 
                     $lvl.Text = ('当前电平 {0}%   峰值 {1}%' -f $showPct, [int]([math]::Round($st['peak'] * 100, 0)))
                     if ($st['peak'] -gt 0.97) {
-                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(22, 140, 74)
-                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(176, 122, 10)
+                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(234, 179, 8)
                         $lvHint.Text = '声音很响、峰值已经打满。长期这样会削波失真，建议把麦克风音量降到 80% 左右。'
                     } elseif ($st['peak'] -gt 0.05) {
-                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(22, 140, 74)
-                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(22, 140, 74)
+                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
                         $lvHint.Text = '听到声音了，链路是通的。'
                     } elseif ($st['peak'] -gt 0.02) {
-                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(176, 122, 10)
-                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(176, 122, 10)
+                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(234, 179, 8)
+                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(234, 179, 8)
                         $lvHint.Text = '只有底噪，没收到人声。对着麦克风正常说话，峰值应该明显往上跳。'
                     } elseif ($st['ticks'] -gt 25) {
-                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
-                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(190, 40, 40)
+                        $lvl.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
+                        $lvHint.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
                         if ($st['frames'] -gt 0) {
                             $lvHint.Text = '录音流正常（能收到数据），但几乎没有声音：查插口、输入音量、静音、隐私权限。'
                         } else {
@@ -9641,9 +10188,19 @@ public static class AudioProbe {
     # ---- 启动时自动体检 ----
     $form.Add_Shown({
             try {
-                $split.SplitterDistance = [int]($split.Width * 0.65)
-                $split.Panel1MinSize = 520
+                $split.Panel1MinSize = 380
                 $split.Panel2MinSize = 300
+                try { $split.SplitterDistance = [int]($split.Width * 0.58) } catch { }
+                $Script:UiSplitTimer = New-Object System.Windows.Forms.Timer
+                $Script:UiSplitTimer.Interval = 350
+                $Script:UiSplitTimer.Add_Tick({
+                        try {
+                            $w2 = $split.Width
+                            if ($w2 -gt 700) { $d2 = [int]($w2 * 0.58); if ([Math]::Abs($split.SplitterDistance - $d2) -gt 4) { $split.SplitterDistance = $d2 } }
+                        } catch { }
+                        $Script:UiSplitTimer.Stop()
+                    })
+                $Script:UiSplitTimer.Start()
             } catch { }
             # 打开就自动体检会让人觉得"软件启动很慢"，所以默认不扫：等你点「全面体检」或某个模块再扫，左侧导航进来也是收起的，先看清有哪几组。
             # 只有命令行指定了某个体检模块（-panel net/audio/app/web）时，才自动扫那一块。
@@ -9668,6 +10225,23 @@ public static class AudioProbe {
                                 Show-NetInfoView
                             } elseif ($Panel -eq 'diag') {
                                 Show-DiagView
+                            } elseif ($Panel -eq 'clean') {
+                                Show-CleanView
+                            } elseif ($Panel -eq 'uninst') {
+                                Show-UninstView
+                                try {
+                                    $kids = ''
+                                    foreach ($cc in @($panelUninst.Controls)) { $kids = $kids + ' [' + $cc.GetType().Name + ' ' + $cc.Bounds + ' vis=' + $cc.Visible + ']' }
+                                    $kids2 = ''
+                                    foreach ($cc in @($uninstStack.Controls)) { $kids2 = $kids2 + ' [' + $cc.GetType().Name + ' ' + $cc.Bounds + ']' }
+                                    Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('UNINST kids:' + $kids + ' || stack kids:' + $kids2) -Encoding UTF8
+                                } catch { }
+                            } elseif ($Panel -eq 'snd') {
+                                Show-SndView
+                            } elseif ($Panel -eq 'print') {
+                                Show-PrintView
+                            } elseif ($Panel -eq 'upd') {
+                                Show-UpdView
                             }
                         } catch {
                             try { [IO.File]::WriteAllText((Join-Path $Script:Root '_panel_err.txt'), $_.Exception.ToString() + "`r`n" + $_.ScriptStackTrace, (New-Object System.Text.UTF8Encoding($true))) } catch { }
@@ -9695,7 +10269,7 @@ try {
     $msg = '启动失败：' + $_.Exception.Message + "`r`n`r`n详细信息：`r`n" + $_.ScriptStackTrace
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show($msg, '网络故障排查 启动错误', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($msg, 'CNTR 启动错误', 'OK', 'Error') | Out-Null
     } catch {
         Write-Host $msg
     }
