@@ -17,7 +17,7 @@ elseif ($PSScriptRoot) { $Script:Root = $PSScriptRoot }
 else { $Script:Root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $Script:Root) { $Script:Root = (Get-Location).Path }
 # 版本号：改功能就往上加。只改文案/修小 bug 加第三位（1.0.0 → 1.0.1），加新功能加第二位（→ 1.1.0）。
-$Script:Version = '1.11.4'
+$Script:Version = '1.11.5'
 $Script:AppName = 'CNTR'
 if ($env:LIVEDOCTOR_CLI -eq '1') { $Cli = $true }
 if ($env:LIVEDOCTOR_PANEL) { $Panel = $env:LIVEDOCTOR_PANEL }
@@ -2568,6 +2568,52 @@ function Invoke-AppChecks {
     }
 }
 
+# ===================== 系统故障修复（能开机的常见故障）=====================
+
+# 常见蓝屏码对照：告诉人「这次是谁的锅」，而不是只丢一串十六进制
+function Get-BugCheckName {
+    param([string]$Code)
+    $map = @{
+        '0xA' = 'IRQL_NOT_LESS_OR_EQUAL：驱动或内存访问了不该访问的地址'
+        '0x1E' = 'KMODE_EXCEPTION_NOT_HANDLED：驱动抛了没接住的异常'
+        '0x3B' = 'SYSTEM_SERVICE_EXCEPTION：常见于显卡驱动或系统文件损坏'
+        '0x50' = 'PAGE_FAULT_IN_NONPAGED_AREA：内存条或驱动读写了失效的内存页'
+        '0x7E' = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED：某个驱动线程崩了'
+        '0xD1' = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL：网卡/显卡/杀软驱动冲突'
+        '0x9F' = 'DRIVER_POWER_STATE_FAILURE：睡眠唤醒时驱动没响应'
+        '0x124' = 'WHEA_UNCORRECTABLE_ERROR：硬件级错误，重点查 CPU 供电、内存、散热'
+        '0x116' = 'VIDEO_TDR_FAILURE：显卡驱动超时，超频或驱动版本问题'
+        '0xC2' = 'BAD_POOL_CALLER：驱动错误地释放了内存池'
+        '0xEF' = 'CRITICAL_PROCESS_DIED：关键系统进程挂了，查系统文件和硬盘'
+        '0x101' = 'CLOCK_WATCHDOG_TIMEOUT：CPU 卡死，多为核心降压/散热/供电'
+        '0x139' = 'KERNEL_SECURITY_CHECK_FAILURE：内存或驱动破坏了内核结构'
+        '0x7A' = 'KERNEL_DATA_INPAGE_ERROR：硬盘坏道或内存读不出来'
+        '0x1000007E' = 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED：驱动异常'
+    }
+    $k = $Code.Trim().ToUpperInvariant()
+    $kk = $k -replace '^0X0*', '0x'
+    if ($map.ContainsKey($kk)) { return $map[$kk] }
+    if ($map.ContainsKey($k)) { return $map[$k] }
+    return '这个代码不在常见对照表里，需要看 dump 文件定位'
+}
+
+# 从系统日志里捞最近的 BugCheck(1001) 与意外关机(41/6008)
+function Get-BugCheckEvents {
+    $out = @()
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1001 } -MaxEvents 40 -ErrorAction Stop)
+        foreach ($e in $ev) {
+            $msg = [string]$e.Message
+            if ($msg -notmatch 'BugCheck') { continue }
+            $code = ''
+            $m = [regex]::Match($msg, '0x[0-9A-Fa-f]{8,16}')
+            if ($m.Success) { $code = $m.Value }
+            $out += [pscustomobject]@{ Time = $e.TimeCreated; Code = $code }
+        }
+    } catch { }
+    return @($out | Sort-Object -Property Time -Descending)
+}
+
 # ===================== 网页直播检测 =====================
 function Get-FtTicks {
     param($Raw)
@@ -2632,7 +2678,8 @@ function Get-CapabilityUse {
 }
 
 function Invoke-WebChecks {
-    $M = '网页直播'
+    # 网页直播查的是「这台机器上的浏览器与设备就绪度」，本质属于环境，归到环境模块里一起看
+    $M = '环境'
 
     $browserMap = @{
         'chrome'        = 'Google Chrome'
@@ -2670,13 +2717,13 @@ function Invoke-WebChecks {
 
     # ---------- 1. 浏览器（网页直播的"直播软件"） ----------
     if ($browserDescs.Count -gt 0 -and $totalWin -gt 0) {
-        New-Check -Module $M -Id 'web.proc' -Name '浏览器运行状态' -Status 'OK' `
+        New-Check -Module $M -Id 'web.proc' -Name '网页·浏览器状态' -Status 'OK' `
             -Detail ('网页直播用的浏览器正在使用中：' + ($browserDescs -join '、') + '。网页开播靠的就是浏览器，它卡住整个直播就卡。')
     } elseif ($browserDescs.Count -gt 0) {
-        New-Check -Module $M -Id 'web.proc' -Name '浏览器运行状态' -Status 'INFO' `
+        New-Check -Module $M -Id 'web.proc' -Name '网页·浏览器状态' -Status 'INFO' `
             -Detail ('浏览器进程在后台驻留着（' + ($browserDescs -join '、') + '），但没有打开的窗口，说明这会没在用它。要查网页直播，请先打开浏览器、进入开播页面再体检。')
     } else {
-        New-Check -Module $M -Id 'web.proc' -Name '浏览器运行状态' -Status 'INFO' `
+        New-Check -Module $M -Id 'web.proc' -Name '网页·浏览器状态' -Status 'INFO' `
             -Detail '当前没有检测到 Chrome / Edge / Firefox / 360 / QQ 浏览器在运行。如果你用的是网页版开播，请先打开浏览器并进入开播页面再体检。'
     }
 
@@ -2735,9 +2782,9 @@ function Invoke-WebChecks {
         if ($winPart -ne '') { $scText += '；' + $winPart }
         $note = '网页直播的画面尺寸由「浏览器窗口 × 页面里的开播设置」共同决定：浏览器窗口没最大化、或页面选了较低的分辨率，观众看到的就糊。'
         if ($screenW -ge 1920) { $note += ' 本机屏幕够 1080P，开播时把浏览器窗口最大化、页面分辨率选 1920×1080 最合适。' }
-        New-Check -Module $M -Id 'web.screen' -Name '画面分辨率与窗口' -Status 'INFO' -Detail ($scText + '。' + $note)
+        New-Check -Module $M -Id 'web.screen' -Name '网页·画面与窗口' -Status 'INFO' -Detail ($scText + '。' + $note)
     } else {
-        New-Check -Module $M -Id 'web.screen' -Name '画面分辨率与窗口' -Status 'INFO' -Detail '未能读取显示器分辨率。'
+        New-Check -Module $M -Id 'web.screen' -Name '网页·画面与窗口' -Status 'INFO' -Detail '未能读取显示器分辨率。'
     }
 
     # ---------- 3. 浏览器是否在采集麦克风 ----------
@@ -2881,17 +2928,17 @@ function Invoke-WebChecks {
         if ($upAdp -ne '') { $onPart = ('（网卡「{0}」）' -f $upAdp) }
         $rateText = ('当前整机上行 {0} Mbps{1}' -f [math]::Round($upRate, 2), $onPart)
         if ($upRate -ge 2) {
-            New-Check -Module $M -Id 'web.upload' -Name '上行推流速率' -Status 'OK' `
+            New-Check -Module $M -Id 'web.upload' -Name '网页·上行推流速率' -Status 'OK' `
                 -Detail ($rateText + '。这个量已经达到直播推流的水平，说明画面/音频确实在往外发。网页直播一般 1.5~6 Mbps，太高会挤爆上行、引发卡顿和掉线。')
         } elseif ($upRate -ge 0.3) {
-            New-Check -Module $M -Id 'web.upload' -Name '上行推流速率' -Status 'INFO' `
+            New-Check -Module $M -Id 'web.upload' -Name '网页·上行推流速率' -Status 'INFO' `
                 -Detail ($rateText + '。有上传但不算高：可能还没真正开播，或开播的分辨率/码率设得很低（画质会糊）。')
         } else {
-            New-Check -Module $M -Id 'web.upload' -Name '上行推流速率' -Status 'INFO' `
+            New-Check -Module $M -Id 'web.upload' -Name '网页·上行推流速率' -Status 'INFO' `
                 -Detail ($rateText + '。基本没有上行流量。如果页面显示"正在直播"却只有这么点上传，多半是推流根本没发出去——回看「网页与服务器连接」这一项。')
         }
     } else {
-        New-Check -Module $M -Id 'web.upload' -Name '上行推流速率' -Status 'INFO' -Detail '未能读取网卡统计，跳过上行速率采样。'
+        New-Check -Module $M -Id 'web.upload' -Name '网页·上行推流速率' -Status 'INFO' -Detail '未能读取网卡统计，跳过上行速率采样。'
     }
 }
 
@@ -2917,11 +2964,15 @@ function Get-ReportText {
     $scopeName = $scopeCn[$Scope]
     if (-not $scopeName) { $scopeName = '全项体检' }
     $pick = @()
+    $items = @($Script:Results)
     if ($Scope -eq 'net') { $pick = @('网络') }
     elseif ($Scope -eq 'audio') { $pick = @('音频') }
-    elseif ($Scope -eq 'app') { $pick = @('环境') }
-    elseif ($Scope -eq 'web') { $pick = @('网页直播') }
-    $items = @($Script:Results)
+    elseif ($Scope -eq 'web') {
+        # 网页直播这几项归在「环境」模块下，用 Id 前缀区分，避免把整个环境块一起导出去
+        $items = @($items | Where-Object { [string]$_.Id -like 'web.*' })
+    } elseif ($Scope -eq 'app') {
+        $items = @($items | Where-Object { [string]$_.Module -like '*环境*' -and [string]$_.Id -notlike 'web.*' })
+    }
     if ($pick.Count -gt 0) {
         $items = @($items | Where-Object {
                 $m = [string]$_.Module
@@ -3398,6 +3449,38 @@ function Show-MainWindow {
     $accent = [System.Drawing.Color]::FromArgb(59, 130, 246)
     $fontMain = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 
+    # ---- 按钮配色与排位：全局统一，所有带按钮的页都用这一套 ----
+    # 深灰 = 只读 / 普通；绿 = 安全动作；红 = ⚠ 会改系统
+    $btnGrayBg = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnGrayFg = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $btnGrayBd = [System.Drawing.Color]::FromArgb(38, 43, 53)
+    $btnSafeBg = [System.Drawing.Color]::FromArgb(24, 38, 32)
+    $btnSafeFg = [System.Drawing.Color]::FromArgb(74, 222, 128)
+    $btnSafeBd = [System.Drawing.Color]::FromArgb(40, 84, 56)
+    $btnDngBg = [System.Drawing.Color]::FromArgb(52, 26, 29)
+    $btnDngFg = [System.Drawing.Color]::FromArgb(248, 113, 113)
+    $btnDngBd = [System.Drawing.Color]::FromArgb(128, 46, 52)
+
+    # 排位规则（全局）：同色连成一片、并且一律压在末尾（从后往前排），中间不许夹别的颜色。
+    # Rank：0 深灰 / 1 绿 / 2 红 —— 传入按键顺序与每个键的 Rank，返回「键 → 格子序号(0 起)」。
+    function Get-ColorPackPos {
+        param($Keys, $Ranks)
+        $pos = @{}
+        $r0 = @(); $r1 = @(); $r2 = @()
+        for ($q = 0; $q -lt $Keys.Count; $q++) {
+            $rk = [int]$Ranks[$q]
+            if ($rk -ge 2) { $r2 += $Keys[$q] }
+            elseif ($rk -eq 1) { $r1 += $Keys[$q] }
+            else { $r0 += $Keys[$q] }
+        }
+        $idx = 0
+        foreach ($k in $r0) { $pos[[string]$k] = $idx; $idx = $idx + 1 }
+        foreach ($k in $r1) { $pos[[string]$k] = $idx; $idx = $idx + 1 }
+        foreach ($k in $r2) { $pos[[string]$k] = $idx; $idx = $idx + 1 }
+        return $pos
+    }
+
+
     if (-not ('DarkShellForm' -as [type])) {
         Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
@@ -3723,7 +3806,8 @@ public class DarkShellForm : Form {
     $header.Controls.Add($lblTitle)
 
     $lblSub = New-Object System.Windows.Forms.Label
-    $lblSub.Text = ('v' + $Script:Version + '　·　Computer Network Troubleshooting & Repair　·　网络 / 音视频 / 直播环境体检与修复')
+    $lblSub.Text = ('v' + $Script:Version + '　·　Computer Network Troubleshooting & Repair　·　计算机网络故障排查与修复')
+    $lblSub.UseMnemonic = $false
     $lblSub.BackColor = [System.Drawing.Color]::Transparent
     $lblSub.ForeColor = [System.Drawing.Color]::FromArgb(122, 130, 145)
     $lblSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.2)
@@ -4032,17 +4116,16 @@ public class DarkShellForm : Form {
     }
 
     # 组一：本机体检（先确认这台机器本身没毛病，再往下查网络；网页直播也归到这一组）
+    # 「全面体检」放在本机体检的最下面：先分块查、最后才是一键全查
     $gMain = Add-NavGroup 'main' '本机体检' 'main'
-    $btnScan = New-NavItem '全面体检' $true
-    [void]$gMain.Items.Add($btnScan)
     $btnNet = New-NavItem '网络'
     [void]$gMain.Items.Add($btnNet)
     $btnAudio = New-NavItem '音频'
     [void]$gMain.Items.Add($btnAudio)
     $btnApp = New-NavItem '环境'
     [void]$gMain.Items.Add($btnApp)
-    $btnWeb = New-NavItem '网页直播'
-    [void]$gMain.Items.Add($btnWeb)
+    $btnScan = New-NavItem '全面体检' $true
+    [void]$gMain.Items.Add($btnScan)
 
     # 组二：诊断修复（链路延迟 + 真执行修复）
     $gDiag = Add-NavGroup 'diag' '诊断修复' 'diag'
@@ -4054,6 +4137,9 @@ public class DarkShellForm : Form {
     $btnPrintFix = New-NavItem '共享打印修复'
     [void]$gDiag.Items.Add($btnPrintFix)
     $btnPrintFix.Add_Click({ Show-PrintView })
+    $btnFixSys = New-NavItem '系统修复'
+    [void]$gDiag.Items.Add($btnFixSys)
+    $btnFixSys.Add_Click({ Show-RepairView })
 
     # 组三：音频测试
     $gAudio = Add-NavGroup 'audio' '音频测试' 'audio'
@@ -5089,7 +5175,21 @@ public class LdClip2 {
     $fixTip = New-Object System.Windows.Forms.ToolTip
     $fixTip.AutoPopDelay = 12000
     $fixTip.InitialDelay = 200
-    foreach ($key in @($Script:FixTools.Keys)) {
+    # 排位规则同上：白（普通动作）→ 琥珀（需重启）→ 红（⚠ 危险），同色连成一片、红的压在最后
+    $fixKeys = @($Script:FixTools.Keys)
+    $fixPos = @{}
+    $fk = 0
+    foreach ($k1 in $fixKeys) {
+        if (-not $Script:FixTools[$k1].Danger -and -not $Script:FixTools[$k1].Reboot) { $fixPos[$k1] = $fk; $fk = $fk + 1 }
+    }
+    foreach ($k1 in $fixKeys) {
+        if (-not $Script:FixTools[$k1].Danger -and $Script:FixTools[$k1].Reboot) { $fixPos[$k1] = $fk; $fk = $fk + 1 }
+    }
+    $fk = $fixKeys.Count - @($fixKeys | Where-Object { $Script:FixTools[$_].Danger }).Count
+    foreach ($k1 in $fixKeys) {
+        if ($Script:FixTools[$k1].Danger) { $fixPos[$k1] = $fk; $fk = $fk + 1 }
+    }
+    foreach ($key in $fixKeys) {
         $t = $Script:FixTools[$key]
         $cap = [string]$t.Name
         if ($t.Reboot) { $cap = $cap + '（需重启）' }
@@ -5104,22 +5204,23 @@ public class LdClip2 {
         $b2.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $b2.FlatAppearance.BorderSize = 1
         if ($t.Danger) {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
+            $b2.BackColor = $btnDngBg
+            $b2.ForeColor = $btnDngFg
+            $b2.FlatAppearance.BorderColor = $btnDngBd
         } elseif ($t.Reboot) {
             $b2.BackColor = [System.Drawing.Color]::FromArgb(42, 36, 24)
             $b2.ForeColor = [System.Drawing.Color]::FromArgb(150, 100, 20)
             $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(240, 224, 190)
         } else {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $b2.BackColor = $btnGrayBg
+            $b2.ForeColor = $btnGrayFg
+            $b2.FlatAppearance.BorderColor = $btnGrayBd
         }
         $fixTip.SetToolTip($b2, ('实际执行：' + $t.Hint + $(if ($t.Admin) { '　（需要管理员）' } else { '' })))
         $b2.Add_Click({ Invoke-FixTool ([string]$this.Tag) })
         $Script:FixBtnMap[$key] = $b2
-        $fixGrid.Controls.Add($b2, ($fi % 3), [int][Math]::Floor($fi / 3))
+        $fp = [int]$fixPos[$key]
+        $fixGrid.Controls.Add($b2, ($fp % 3), [int][Math]::Floor($fp / 3))
         $fi = $fi + 1
     }
 
@@ -5279,6 +5380,7 @@ public class LdClip2 {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         $split.Visible = $false
         if ($panelSys.Visible) { $panelSys.Visible = $false }
         if ($panelNet.Visible) { $panelNet.Visible = $false }
@@ -5814,6 +5916,9 @@ public class LdClip2 {
     $printTip.InitialDelay = 200
     $porder = @('printscan', 'printerlist', 'printlink', 'spoolrestart', 'spoolfix', 'smbservice', 'rpcprint', 'drvrestrict', 'sharedisc', 'queueclear', 'credclear', 'printsvcgroup')
     if ($porder.Count -ne @($Script:PrintTools.Keys).Count -or @($porder | Where-Object { -not $Script:PrintTools.Contains($_) }).Count -gt 0) { $porder = @($Script:PrintTools.Keys) }
+    $printRank = @()
+    foreach ($pkey0 in $porder) { if ($Script:PrintTools[$pkey0].Danger) { $printRank += 2 } else { $printRank += 0 } }
+    $printPos = Get-ColorPackPos -Keys $porder -Ranks $printRank
     foreach ($pkey in $porder) {
         $pt = $Script:PrintTools[$pkey]
         $pcap = [string]$pt.Name
@@ -5828,25 +5933,20 @@ public class LdClip2 {
         $pb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $pb.FlatAppearance.BorderSize = 1
         if ($pt.Danger) {
-            $pb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
-            $pb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
-            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
+            $pb.BackColor = $btnDngBg
+            $pb.ForeColor = $btnDngFg
+            $pb.FlatAppearance.BorderColor = $btnDngBd
         } else {
-            $pb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $pb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $pb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $pb.BackColor = $btnGrayBg
+            $pb.ForeColor = $btnGrayFg
+            $pb.FlatAppearance.BorderColor = $btnGrayBd
         }
         $printTip.SetToolTip($pb, ('实际执行：' + $pt.Hint + $(if ($pt.Admin) { '　（需要管理员）' } else { '' })))
         $pb.Add_Click({ Invoke-PrintTool ([string]$this.Tag) })
         $Script:PrintBtnMap[$pkey] = $pb
-        # 只读/安全的排上面两行，⚠ 危险项集中在下面两行，红色连成一片一眼能认出
-        if ($pt.Danger) {
-            $printGrid.Controls.Add($pb, ($di % 3), (2 + [int][Math]::Floor($di / 3)))
-            $di = $di + 1
-        } else {
-            $printGrid.Controls.Add($pb, ($pi % 3), [int][Math]::Floor($pi / 3))
-            $pi = $pi + 1
-        }
+        # 全局排位规则：只读/安全在前、⚠ 红项压最后（同色连成一片）
+        $pipos = [int]$printPos[$pkey]
+        $printGrid.Controls.Add($pb, ($pipos % 3), [int][Math]::Floor($pipos / 3))
     }
 
     function Add-PrintText {
@@ -6008,6 +6108,7 @@ public class LdClip2 {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         $panelPrint.Visible = $true
         $panelPrint.BringToFront()
         Set-NavActive $btnPrintFix
@@ -6015,6 +6116,865 @@ public class LdClip2 {
         $printOut.SelectionStart = 0
         $printOut.ScrollToCaret()
     }
+
+    # ===== 系统修复（v1.11.5）：能开机状态下能用软件修的常见毛病。先体检，再对着病根点修复 =====
+    $panelRepair = New-Object System.Windows.Forms.Panel
+    $panelRepair.Dock = 'Fill'
+    $panelRepair.BackColor = $bgColor
+    $panelRepair.Visible = $false
+    $form.Controls.Add($panelRepair)
+    $form.Controls.SetChildIndex($panelRepair, 0)
+
+    $repTop = New-Object System.Windows.Forms.Panel
+    $repTop.Dock = 'Top'
+    $repTop.Height = 80
+    $repTop.BackColor = $cardColor
+    $panelRepair.Controls.Add($repTop)
+
+    $repTitle = New-Object System.Windows.Forms.Label
+    $repTitle.Text = '系统修复　·　先体检一遍，再对着病灶点修复'
+    $repTitle.Location = New-Object System.Drawing.Point(16, 8)
+    $repTitle.AutoSize = $true
+    $repTitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+    $repTitle.ForeColor = [System.Drawing.Color]::FromArgb(236, 239, 245)
+    $repTop.Controls.Add($repTitle)
+
+    $repSub = New-Object System.Windows.Forms.Label
+    $repSub.Text = '蓝屏、系统文件丢失、更新装不上、网页打不开、主页被篡改、弹窗频繁——能在开机状态下修的，都在这页'
+    $repSub.Location = New-Object System.Drawing.Point(17, 36)
+    $repSub.AutoSize = $true
+    $repSub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $repSub.ForeColor = [System.Drawing.Color]::FromArgb(154, 163, 178)
+    $repTop.Controls.Add($repSub)
+
+    $repAdminTip = New-Object System.Windows.Forms.Label
+    if ($Script:IsAdmin) {
+        $repAdminTip.Text = '当前：管理员权限 ✓ 修复动作都能执行'
+        $repAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+    } else {
+        $repAdminTip.Text = '当前：普通权限 ✗ 修复动作跑不了，先点左下「以管理员重启」'
+        $repAdminTip.ForeColor = [System.Drawing.Color]::FromArgb(239, 107, 107)
+    }
+    $repAdminTip.Location = New-Object System.Drawing.Point(17, 58)
+    $repAdminTip.AutoSize = $true
+    $repAdminTip.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $repTop.Controls.Add($repAdminTip)
+
+    $repGrid = New-Object System.Windows.Forms.TableLayoutPanel
+    $repGrid.Dock = 'Top'
+    $repGrid.Height = 320
+    $repGrid.BackColor = $bgColor
+    $repGrid.Padding = New-Object System.Windows.Forms.Padding(12, 8, 12, 6)
+    $repGrid.ColumnCount = 3
+    $repGrid.RowCount = 6
+    $repGrid.CellBorderStyle = 'None'
+    for ($ci = 0; $ci -lt 3; $ci++) { $repGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 33.3))) | Out-Null }
+    for ($ri = 0; $ri -lt 6; $ri++) { $repGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 16.66))) | Out-Null }
+    $panelRepair.Controls.Add($repGrid)
+
+    $repOut = New-Object System.Windows.Forms.RichTextBox
+    $repOut.Dock = 'Fill'
+    $repOut.ReadOnly = $true
+    $repOut.BorderStyle = 'None'
+    $repOut.BackColor = $cardColor
+    $repOut.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $repOut.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+    $repOut.WordWrap = $true
+    $repOut.HideSelection = $false
+    $repOut.ScrollBars = 'Vertical'
+    $repOut.DetectUrls = $false
+    $panelRepair.Controls.Add($repOut)
+    $panelRepair.Controls.SetChildIndex($repOut, 0)
+
+    $repFoot = New-Object System.Windows.Forms.Panel
+    $repFoot.Dock = 'Bottom'
+    $repFoot.Height = 50
+    $repFoot.BackColor = $cardColor
+    $panelRepair.Controls.Add($repFoot)
+    $panelRepair.Controls.SetChildIndex($repTop, $panelRepair.Controls.Count - 1)
+
+    $Script:RepairLogPath = Join-Path $env:TEMP 'CNTR-系统修复日志.txt'
+
+    # ---- 9 项体检：返回每项的结论行，单项按钮和「一键体检」用同一套判断 ----
+    function Repair-Diag {
+        $R = @()
+
+        # 1 系统文件完整性
+        $need = @('System32\kernel32.dll', 'System32\ntdll.dll', 'System32\advapi32.dll', 'System32\user32.dll', 'System32\gdi32.dll', 'System32\shell32.dll', 'System32\rpcss.dll', 'System32\services.exe', 'System32\lsass.exe', 'System32\winlogon.exe', 'System32\csrss.exe', 'System32\win32k.sys', 'System32\drivers\ntfs.sys', 'System32\drivers\tcpip.sys', 'System32\drivers\ndis.sys', 'System32\drivers\disk.sys', 'System32\drivers\afd.sys', 'System32\drivers\http.sys', 'System32\drivers\kbdclass.sys')
+        $miss = @()
+        foreach ($f in $need) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot $f))) { $miss += (Split-Path $f -Leaf) }
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'explorer.exe'))) { $miss += 'explorer.exe' }
+        $L = @()
+        $L += ('回读：检查了 ' + ($need.Count + 1) + ' 个关键文件，缺 ' + $miss.Count + ' 个')
+        if ($miss.Count -gt 0) {
+            $L += ('回读：缺的是 ' + ($miss -join '、'))
+            $L += '结论：缺关键系统文件会出现「程序打不开 / 开机报错 / 蓝屏」，先点「修系统文件 sfc」跑一遍'
+            $R += [pscustomobject]@{ Key = 'files'; Name = '系统文件完整性'; Status = 'FAIL'; Lines = $L }
+        } else {
+            $L += '结论：系统文件层面没缺东西 ✓ 程序打不开的事，问题不在文件完整性'
+            $R += [pscustomobject]@{ Key = 'files'; Name = '系统文件完整性'; Status = 'OK'; Lines = $L }
+        }
+
+        # 2 蓝屏与崩溃记录
+        $dmpDir = Join-Path $env:SystemRoot 'Minidump'
+        $dmps = @()
+        if (Test-Path -LiteralPath $dmpDir) { $dmps = @(Get-ChildItem -LiteralPath $dmpDir -Filter '*.dmp' -ErrorAction SilentlyContinue | Sort-Object -Property LastWriteTime -Descending) }
+        $bcs = @(Get-BugCheckEvents)
+        $recent = @($bcs | Where-Object { $_.Time -ne $null -and ((Get-Date) - $_.Time).TotalDays -le 30 })
+        $L = @()
+        $L += ('回读：小内存转储 ' + $dmps.Count + ' 个，30 天内蓝屏事件 ' + $recent.Count + ' 次')
+        if ($bcs.Count -gt 0) {
+            $L += ('回读：最近一次蓝屏 ' + $bcs[0].Time.ToString('yyyy-MM-dd HH:mm') + '，代码 ' + $bcs[0].Code + '　' + (Get-BugCheckName $bcs[0].Code))
+        } else {
+            $L += '回读：系统日志里没有 BugCheck 记录'
+        }
+        if ($recent.Count -gt 0 -or @($dmps | Where-Object { ((Get-Date) - $_.LastWriteTime).TotalDays -le 30 }).Count -gt 0) {
+            $L += '结论：近期有蓝屏/崩溃记录 → 先点「关蓝屏自动重启」，下次能停住看到错误码，再按码查驱动或硬件'
+            $R += [pscustomobject]@{ Key = 'bsod'; Name = '蓝屏与崩溃记录'; Status = 'WARN'; Lines = $L }
+        } else {
+            $L += '结论：最近 30 天没蓝屏也没新转储 ✓ 蓝屏多半是驱动或硬件，软件这侧只能留证据'
+            $R += [pscustomobject]@{ Key = 'bsod'; Name = '蓝屏与崩溃记录'; Status = 'OK'; Lines = $L }
+        }
+
+        # 3 核心系统服务
+        $L = @()
+        $svcOff = @()
+        $svcDis = @()
+        foreach ($n in @('RpcSs', 'Winmgmt', 'EventLog', 'Schedule', 'CryptSvc', 'Dnscache')) {
+            $stv = '（读不到）'
+            $typ = ''
+            try { $s = Get-Service -Name $n -ErrorAction Stop; $stv = $s.Status.ToString(); $typ = [string]$s.StartType } catch { }
+            if ($typ -eq 'Disabled') { $svcDis += $n }
+            elseif ($stv -ne 'Running') { $svcOff += ($n + '(' + $stv + '，' + $(if ($typ) { $typ } else { '未知' }) + ')') }
+        }
+        $bitsTxt = ''
+        try { $bitsTxt = '（BITS 当前 ' + (Get-Service -Name 'BITS' -ErrorAction Stop).Status + '，手动触发型，停了不算故障）' } catch { }
+        $L += ('回读：6 个核心服务，被禁用 ' + $svcDis.Count + ' 个，没在跑 ' + $svcOff.Count + ' 个' + $bitsTxt)
+        if ($svcDis.Count -gt 0 -or $svcOff.Count -gt 0) {
+            if ($svcDis.Count -gt 0) { $L += ('回读：被禁用的 → ' + ($svcDis -join '、')) }
+            if ($svcOff.Count -gt 0) { $L += ('回读：没在跑的 → ' + ($svcOff -join '、')) }
+            $L += '结论：RPC/WMI/事件日志这些停了会连带「程序报错、设置打不开、更新失败」→ 点「启用核心服务」'
+            $R += [pscustomobject]@{ Key = 'svc'; Name = '核心系统服务'; Status = 'FAIL'; Lines = $L }
+        } else {
+            $L += '结论：核心服务都在运行 ✓'
+            $R += [pscustomobject]@{ Key = 'svc'; Name = '核心系统服务'; Status = 'OK'; Lines = $L }
+        }
+
+        # 4 Windows 更新组件
+        $L = @()
+        $wuDis = @()
+        $wuOff = @()
+        foreach ($n in @('wuauserv', 'bits')) {
+            $typ = ''
+            $stv = '（读不到）'
+            try { $s = Get-Service -Name $n -ErrorAction Stop; $typ = [string]$s.StartType; $stv = $s.Status.ToString() } catch { }
+            if ($typ -eq 'Disabled') { $wuDis += $n }
+            elseif ($stv -ne 'Running') { $wuOff += ($n + '(' + $typ + ')') }
+        }
+        $sdGB = 0
+        $sdDir = Join-Path $env:SystemRoot 'SoftwareDistribution'
+        if (Test-Path -LiteralPath $sdDir) {
+            try {
+                $sz = (Get-ChildItem -LiteralPath $sdDir -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                if ($sz) { $sdGB = [math]::Round($sz / 1GB, 2) }
+            } catch { }
+        }
+        $L += ('回读：更新服务被禁用 ' + $wuDis.Count + ' 个，手动型未启动 ' + $wuOff.Count + ' 个，缓存目录 ' + $sdGB + ' GB')
+        if ($wuDis.Count -gt 0) {
+            $L += ('回读：被禁用的 → ' + ($wuDis -join '、'))
+            $L += '结论：更新服务被禁用，补丁和驱动都装不进来，报「更新失败 / 0x8024」→ 点「重置更新组件」'
+            $R += [pscustomobject]@{ Key = 'update'; Name = 'Windows 更新组件'; Status = 'FAIL'; Lines = $L }
+        } elseif ($sdGB -ge 8) {
+            $L += '结论：服务正常，但缓存堆到 8 GB 以上，检查更新会变慢 → 可以点「重置更新组件」清一遍缓存'
+            $R += [pscustomobject]@{ Key = 'update'; Name = 'Windows 更新组件'; Status = 'WARN'; Lines = $L }
+        } else {
+            $L += '结论：更新组件正常 ✓ 服务是手动启动型，没在跑是常态，打开「更新」会自动拉起来'
+            $R += [pscustomobject]@{ Key = 'update'; Name = 'Windows 更新组件'; Status = 'OK'; Lines = $L }
+        }
+
+        # 5 网络协议栈与代理
+        $L = @()
+        $netDis = @()
+        $netOff = @()
+        foreach ($n in @('Dhcp', 'Dnscache', 'NlaSvc', 'Netman')) {
+            $typ = ''
+            $stv = '（读不到）'
+            try { $s = Get-Service -Name $n -ErrorAction Stop; $typ = [string]$s.StartType; $stv = $s.Status.ToString() } catch { }
+            if ($typ -eq 'Disabled') { $netDis += $n }
+            elseif ($stv -ne 'Running') { $netOff += ($n + '(' + $typ + ')') }
+        }
+        $proxyOn = 0
+        $proxySrv = ''
+        try {
+            $ie = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+            if ($ie.ProxyEnable -eq 1) { $proxyOn = 1; $proxySrv = [string]$ie.ProxyServer }
+        } catch { }
+        $wsp = 0
+        try {
+            $cat = Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9\Catalog_Entries' -ErrorAction SilentlyContinue
+            $wsp = @($cat).Count
+        } catch { }
+        $L += ('回读：网络服务被禁用 ' + $netDis.Count + ' 个、手动型未启动 ' + $netOff.Count + ' 个；系统代理 ' + $(if ($proxyOn -eq 1) { '开着（' + $proxySrv + '）' } else { '没开' }) + '；Winsock 目录项 ' + $wsp + ' 条')
+        if ($netDis.Count -gt 0) {
+            $L += ('回读：被禁用的 → ' + ($netDis -join '、'))
+            $L += '结论：症状是「网络图标感叹号 / WiFi 连上打不开网页 / 拿不到 IP」→ 到「诊断修复 → 网络修复工具」点「重置 Winsock」「重置 TCP/IP」，重启后生效'
+            $R += [pscustomobject]@{ Key = 'net'; Name = '网络协议栈与服务'; Status = 'FAIL'; Lines = $L }
+        } elseif ($proxyOn -eq 1) {
+            $L += '结论：服务都正常，但系统代理开着 —— 浏览器打不开、QQ 能发消息就是这个 → 关掉代理再试'
+            $R += [pscustomobject]@{ Key = 'net'; Name = '网络协议栈与服务'; Status = 'WARN'; Lines = $L }
+        } elseif ($netOff.Count -gt 0) {
+            $L += ('回读：没在跑的 → ' + ($netOff -join '、'))
+            $L += '结论：不是被禁用，是手动启动型没拉起来；先上网试一次，能上就不用管，上不了再到「诊断修复 → 网络修复工具」点「重置 Winsock」「重置 TCP/IP」'
+            $R += [pscustomobject]@{ Key = 'net'; Name = '网络协议栈与服务'; Status = 'WARN'; Lines = $L }
+        } else {
+            $L += '结论：协议栈和服务这一层没问题 ✓ 还连不上就往网线、路由器和 DNS 方向查'
+            $R += [pscustomobject]@{ Key = 'net'; Name = '网络协议栈与服务'; Status = 'OK'; Lines = $L }
+        }
+
+        # 6 主页与浏览器劫持
+        $L = @()
+        $hij = @()
+        foreach ($kv in @(@('HKCU:\Software\Microsoft\Internet Explorer\Main', 'Start Page'), @('HKLM:\SOFTWARE\Microsoft\Internet Explorer\Main', 'Start Page'))) {
+            try {
+                $v = [string](Get-ItemPropertyValue -Path $kv[0] -Name $kv[1] -ErrorAction Stop)
+                if ($v -and $v -notmatch 'about:blank|microsoft\.com|bing\.com|msn\.com|baidu\.com|so\.com|google\.com|127\.0\.0\.1|localhost') { $hij += ('IE 主页被设成 ' + $v) }
+            } catch { }
+        }
+        try {
+            $wlShell = [string](Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name 'Shell' -ErrorAction Stop)
+            if ($wlShell -and $wlShell.Trim().ToLowerInvariant() -ne 'explorer.exe') { $hij += ('登录 Shell 被改成 ' + $wlShell) }
+        } catch { }
+        $ifeoN = 0
+        try {
+            foreach ($k in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue)) {
+                try { $dbg = Get-ItemPropertyValue -Path $k.PSPath -Name 'Debugger' -ErrorAction Stop; if ($dbg) { $ifeoN++; $hij += ('IFEO 劫持：' + $k.PSChildName + ' → ' + $dbg) } } catch { }
+            }
+        } catch { }
+        $L += ('回读：IE 主页 / 登录 Shell 检查过，IFEO 带 Debugger 的项 ' + $ifeoN + ' 个')
+        if ($hij.Count -gt 0) {
+            $L += ('回读：命中 ' + $hij.Count + ' 处 → ' + ($hij -join '；'))
+            $L += '结论：这是典型的「主页被篡改」，浏览器一开就跳广告站 → 点「恢复主页与登录项」，原值会先备份'
+            $R += [pscustomobject]@{ Key = 'hijack'; Name = '主页与浏览器劫持'; Status = 'FAIL'; Lines = $L }
+        } else {
+            $L += '结论：主页、登录 Shell、IFEO 都干净 ✓'
+            $R += [pscustomobject]@{ Key = 'hijack'; Name = '主页与浏览器劫持'; Status = 'OK'; Lines = $L }
+        }
+
+        # 7 快捷方式被塞网址
+        $L = @()
+        $lnkBad = @()
+        try {
+            $wsh = New-Object -ComObject WScript.Shell
+            foreach ($d in @((Join-Path ([Environment]::GetFolderPath('Desktop')) ''), (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'))) {
+                if (-not (Test-Path -LiteralPath $d)) { continue }
+                foreach ($lnkFile in @(Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Force -ErrorAction SilentlyContinue)) {
+                    try {
+                        $sc = $wsh.CreateShortcut($lnkFile.FullName)
+                        if ([string]$sc.Arguments -match 'http[s]?://') { $lnkBad += ($lnkFile.BaseName + ' → ' + [string]$sc.Arguments) }
+                    } catch { }
+                }
+            }
+        } catch { }
+        $L += ('回读：桌面 + 任务栏快捷方式里，参数被塞网址的 ' + $lnkBad.Count + ' 个')
+        if ($lnkBad.Count -gt 0) {
+            $L += ('回读：' + (($lnkBad | Select-Object -First 4) -join '；'))
+            $L += '结论：双击这些图标会先打开一个广告页再进软件 → 点「清快捷方式网址」，只清参数不删快捷方式'
+            $R += [pscustomobject]@{ Key = 'lnk'; Name = '快捷方式被塞网址'; Status = 'FAIL'; Lines = $L }
+        } else {
+            $L += '结论：快捷方式参数干净 ✓'
+            $R += [pscustomobject]@{ Key = 'lnk'; Name = '快捷方式被塞网址'; Status = 'OK'; Lines = $L }
+        }
+
+        # 8 弹窗与广告来源
+        $L = @()
+        $pop = @()
+        foreach ($hive in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run')) {
+            try {
+                $it = Get-ItemProperty -Path $hive -ErrorAction Stop
+                foreach ($pp in @($it.PSObject.Properties)) {
+                    if ($pp.Name -like 'PS*') { continue }
+                    $val = [string]$pp.Value
+                    if ($val -match 'Temp\\|AppData\\Roaming\\.*(update|helper|ads|popup|assist|speed|booster)|http[s]?://') { $pop += ($pp.Name + ' → ' + $val) }
+                }
+            } catch { }
+        }
+        $taskBad = @()
+        $taskSoft = @()
+        try {
+            foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
+                if ([string]$t.TaskPath -like '\Microsoft\*') { continue }
+                $exe = ''
+                try { $exe = [string]$t.Actions[0].Execute } catch { }
+                if (-not $exe) { continue }
+                # Temp / 公共目录里跑任务 = 明显不对劲；用户目录下的多半是网盘、输入法的自动升级，只列出不动手
+                if ($exe -match '\\Temp\\|\\Users\\Public\\|\\ProgramData\\Temp') { $taskBad += ($t.TaskName + ' → ' + $exe) }
+                elseif ($exe -match '\\AppData\\') { $taskSoft += ($t.TaskName + ' → ' + $exe) }
+            }
+        } catch { }
+        $hostsBad = @()
+        $hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+        if (Test-Path -LiteralPath $hostsPath) {
+            try {
+                foreach ($hLine in @(Get-Content -LiteralPath $hostsPath -ErrorAction Stop)) {
+                    if ($hLine -match '^\s*#' -or $hLine -notmatch '\S') { continue }
+                    if ($hLine -match '127\.0\.0\.1|localhost|::1') { continue }
+                    $hostsBad += $hLine.Trim()
+                }
+            } catch { }
+        }
+        $L += ('回读：hosts 外挂条目 ' + $hostsBad.Count + ' 条；Temp/公共目录计划任务 ' + $taskBad.Count + ' 个；用户目录计划任务 ' + $taskSoft.Count + ' 个；可疑启动项 ' + $pop.Count + ' 条')
+        if ($hostsBad.Count -gt 0 -or $taskBad.Count -gt 0) {
+            if ($hostsBad.Count -gt 0) { $L += ('回读：hosts 被写进 ' + $hostsBad.Count + ' 条 → ' + (($hostsBad | Select-Object -First 3) -join '；')) }
+            if ($taskBad.Count -gt 0) { $L += ('回读：Temp/公共目录任务 → ' + (($taskBad | Select-Object -First 3) -join '、')) }
+            $L += '结论：这类东西就是「右下角隔一阵弹个窗」的常见来路 → 点「清 hosts 与可疑计划任务」，只动 Temp 与公共目录里的任务，用户目录里的只记录不停用'
+            $R += [pscustomobject]@{ Key = 'popup'; Name = '弹窗与广告来源'; Status = 'FAIL'; Lines = $L }
+        } elseif ($pop.Count -gt 0 -or $taskSoft.Count -gt 0) {
+            if ($pop.Count -gt 0) { $L += ('回读：启动项里形迹可疑的 → ' + ($pop -join '；')) }
+            if ($taskSoft.Count -gt 0) { $L += ('回读：用户目录下的计划任务 → ' + (($taskSoft | Select-Object -First 3) -join '、') + '（多半是网盘/输入法自带的升级任务，看着像自己装的就不用管）') }
+            $L += '结论：还没到确认是广告的程度，先观察；确认是它就按名称去「任务管理器-启动应用」里禁用'
+            $R += [pscustomobject]@{ Key = 'popup'; Name = '弹窗与广告来源'; Status = 'WARN'; Lines = $L }
+        } else {
+            $L += '结论：hosts、计划任务、启动项都没查到推广痕迹 ✓'
+            $R += [pscustomobject]@{ Key = 'popup'; Name = '弹窗与广告来源'; Status = 'OK'; Lines = $L }
+        }
+
+        # 9 磁盘与文件系统
+        $L = @()
+        $volBad = $false
+        $volTxt = ''
+        try {
+            $v = Get-Volume -DriveLetter C -ErrorAction Stop
+            $volTxt = ('C 盘 ' + $v.FileSystemType + '，健康状态 ' + $v.HealthStatus)
+            if ([string]$v.HealthStatus -ne 'Healthy') { $volBad = $true }
+        } catch { $volTxt = '读不到卷健康状态' }
+        $dirtyTxt = ''
+        try {
+            $dirty = (& (Join-Path $env:SystemRoot 'System32\fsutil.exe') dirty query C:) 2>$null | Out-String
+            if ($dirty -match 'is Dirty|是脏的') { $dirtyTxt = 'C 盘被标记为「脏」'; $volBad = $true }
+            elseif ($dirty -match 'NOT Dirty|不是脏的') { $dirtyTxt = 'C 盘没有脏标记' }
+            else { $dirtyTxt = '磁盘检查标记读取失败（多半要管理员）' }
+        } catch { $dirtyTxt = '磁盘检查标记读取失败' }
+        $L += ('回读：' + $volTxt + '；' + $dirtyTxt)
+        if ($volBad) {
+            $L += '结论：文件系统有问题会出现「文件莫名损坏、系统文件丢失、开机先扫盘」→ 点「排队 chkdsk」，重启时检查'
+            $R += [pscustomobject]@{ Key = 'disk'; Name = '磁盘与文件系统'; Status = 'FAIL'; Lines = $L }
+        } else {
+            $L += '结论：磁盘与文件系统正常 ✓'
+            $R += [pscustomobject]@{ Key = 'disk'; Name = '磁盘与文件系统'; Status = 'OK'; Lines = $L }
+        }
+
+        return $R
+    }
+
+    # ---- 修复动作的脚本块 ----
+    $Script:RepairFix = [ordered]@{
+        'fixsfc'      = @{ Name = '修系统文件 sfc'; Admin = $true; Danger = $true; Hint = '跑 sfc /scannow（5-20 分钟），从组件存储把损坏的系统文件换回原版，跑完摘 CBS.log 的结论'
+            Run = {
+                $out = @()
+                $cbs = Join-Path $env:SystemRoot 'Logs\CBS\CBS.log'
+                $out += '开始：sfc /scannow 已启动，通常 5-20 分钟，期间别关窗口'
+                $out += '提示：进度条卡在 30% 左右是正常的，它在逐个校验组件'
+                try {
+                    $p1 = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\sfc.exe') -ArgumentList '/scannow' -Wait -PassThru -WindowStyle Hidden
+                    $out += ('回读：sfc 退出码 ' + $p1.ExitCode + '（0 = 没发现问题或已修好；其他码见下面日志摘要）')
+                } catch {
+                    $out += ('✗ sfc 启动失败：' + $_.Exception.Message)
+                }
+                if (Test-Path -LiteralPath $cbs) {
+                    try {
+                        $fs = New-Object IO.FileStream($cbs, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                        $len = $fs.Length
+                        $take = [Math]::Min(120000, $len)
+                        [void]$fs.Seek(-$take, [IO.SeekOrigin]::End)
+                        $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+                        $tail = $sr.ReadToEnd()
+                        $sr.Close(); $fs.Close()
+                        $hit = @($tail -split "`r?`n" | Where-Object { $_ -match '修复|损坏|无法修复|repair|corrupt' })
+                        if ($hit.Count -gt 0) {
+                            $out += '日志摘要（CBS.log 末尾）：'
+                            foreach ($h in @($hit | Select-Object -Last 6)) { $out += ('   ' + $h.Trim()) }
+                        } else {
+                            $out += '日志里没有出现修复 / 损坏记录 → 文件本身是好的，问题在别处'
+                        }
+                    } catch { $out += ('读 CBS.log 失败：' + $_.Exception.Message) }
+                }
+                $out += '结论：跑完这一步重启一次，再回来看「系统文件完整性」是否转成正常'
+                $out
+            }
+        }
+        'fixsvc'      = @{ Name = '启用核心服务'; Admin = $true; Danger = $false; Hint = '把 6 个核心服务设为自动并逐个启动，逐项回读状态（BITS 属手动型，不动它）'
+            Run = {
+                $out = @()
+                $list = @('RpcSs', 'Winmgmt', 'EventLog', 'Schedule', 'CryptSvc', 'Dnscache')
+                foreach ($n in $list) {
+                    $old = '（查不到）'
+                    try {
+                        $s = Get-Service -Name $n -ErrorAction Stop
+                        $old = $s.Status.ToString()
+                        try { Set-Service -Name $n -StartupType Automatic -ErrorAction Stop } catch { }
+                        if ($s.Status -ne 'Running') { try { Start-Service -Name $n -ErrorAction Stop } catch { } }
+                        Start-Sleep -Milliseconds 400
+                        $new = (Get-Service -Name $n -ErrorAction Stop).Status.ToString()
+                    } catch { $new = '（失败）' }
+                    $out += ('回读：' + $n + ' ' + $old + ' → ' + $new)
+                }
+                $bad = 0
+                foreach ($n in $list) {
+                    try { if ((Get-Service -Name $n -ErrorAction Stop).Status -ne 'Running') { $bad++ } } catch { $bad++ }
+                }
+                try { $out += ('留手：BITS 当前 ' + (Get-Service -Name 'BITS' -ErrorAction Stop).Status + '，手动触发型，没动它') } catch { }
+                if ($bad -eq 0) { $out += '结论：六个核心服务全部 Running ✓' }
+                else { $out += ('结论：还有 ' + $bad + ' 个没起来 → 多半被系统策略或优化软件锁住了，看上面哪一行没变绿') }
+                $out
+            }
+        }
+        'fixlnk'      = @{ Name = '清快捷方式网址'; Admin = $false; Danger = $false; Hint = '把桌面与任务栏快捷方式参数里的网址清空并保存，快捷方式本身保留'
+            Run = {
+                $out = @()
+                $wsh = New-Object -ComObject WScript.Shell
+                $n = 0
+                foreach ($d in @((Join-Path ([Environment]::GetFolderPath('Desktop')) ''), (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'))) {
+                    if (-not (Test-Path -LiteralPath $d)) { continue }
+                    foreach ($l in @(Get-ChildItem -LiteralPath $d -Filter '*.lnk' -Force -ErrorAction SilentlyContinue)) {
+                        try {
+                            $sc = $wsh.CreateShortcut($l.FullName)
+                            if ([string]$sc.Arguments -match 'http[s]?://') { $sc.Arguments = ''; $sc.Save(); $n++; $out += ('已清参数：' + $l.BaseName) }
+                        } catch { }
+                    }
+                }
+                $out += ('回读：共清理 ' + $n + ' 个快捷方式')
+                if ($n -eq 0) { $out += '结论：没有需要清的，快捷方式本来就是干净的' } else { $out += '结论：清完了 ✓ 再双击图标就是直接进软件，不再先弹广告页' }
+                $out
+            }
+        }
+        'fixupdate'   = @{ Name = '重置更新组件'; Admin = $true; Danger = $true; Hint = '停更新服务 → SoftwareDistribution 与 catroot2 改名备份（不删）→ 重启服务'
+            Run = {
+                $out = @()
+                $svc = @('wuauserv', 'bits', 'cryptsvc')
+                foreach ($n in $svc) { try { Stop-Service -Name $n -Force -ErrorAction SilentlyContinue } catch { } }
+                $stamp = (Get-Date).ToString('yyyyMMdd_HHmmss')
+                foreach ($p1 in @((Join-Path $env:SystemRoot 'SoftwareDistribution'), (Join-Path $env:SystemRoot 'System32\catroot2'))) {
+                    if (-not (Test-Path -LiteralPath $p1)) { continue }
+                    try {
+                        Rename-Item -LiteralPath $p1 -NewName ((Split-Path $p1 -Leaf) + '.old_' + $stamp) -Force -ErrorAction Stop
+                        $out += ('回读：已改名备份 ' + (Split-Path $p1 -Leaf) + '.old_' + $stamp)
+                    } catch { $out += ('✗ 改名失败 ' + (Split-Path $p1 -Leaf) + '：' + $_.Exception.Message) }
+                }
+                foreach ($n in $svc) {
+                    try { Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue; Start-Service -Name $n -ErrorAction Stop; $out += ('回读：' + $n + ' 已启动') } catch { $out += ('✗ ' + $n + ' 没起来：' + $_.Exception.Message) }
+                }
+                $out += '结论：更新组件已重建 ✓ 打开「设置-系统-Windows 更新」重新检查一次'
+                $out += '想彻底清干净，确认没问题后可以把 SoftwareDistribution.old_* 删掉'
+                $out
+            }
+        }
+        'fixhijack'   = @{ Name = '恢复主页与登录项'; Admin = $true; Danger = $true; Hint = '先把原值写进备份文件，再把 IE 主页改回 about:blank、Shell 改回 explorer.exe、解除 IFEO'
+            Run = {
+                $out = @()
+                $bk = Join-Path $env:TEMP ('cntr_hijack_backup_' + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.txt')
+                $lines = @()
+                $out += ('备份文件：' + $bk)
+                foreach ($mk in @('HKCU:\Software\Microsoft\Internet Explorer\Main', 'HKLM:\SOFTWARE\Microsoft\Internet Explorer\Main')) {
+                    if (-not (Test-Path -LiteralPath $mk)) { continue }
+                    try {
+                        $old = [string](Get-ItemPropertyValue -Path $mk -Name 'Start Page' -ErrorAction SilentlyContinue)
+                        if ($old) {
+                            $lines += ($mk + ' Start Page = ' + $old)
+                            Set-ItemProperty -Path $mk -Name 'Start Page' -Value 'about:blank' -ErrorAction Stop
+                            $out += ('回读：' + $mk + ' 原值 ' + $old + ' → about:blank')
+                        }
+                    } catch { $out += ('✗ 改主页失败 ' + $mk + '：' + $_.Exception.Message) }
+                }
+                $wl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+                try {
+                    $os1 = [string](Get-ItemPropertyValue -Path $wl -Name 'Shell' -ErrorAction SilentlyContinue)
+                    if ($os1 -and $os1.Trim().ToLowerInvariant() -ne 'explorer.exe') {
+                        $lines += ('Shell = ' + $os1)
+                        Set-ItemProperty -Path $wl -Name 'Shell' -Value 'explorer.exe' -ErrorAction Stop
+                        $out += ('回读：登录 Shell 原值 ' + $os1 + ' → explorer.exe')
+                    } else { $out += '回读：登录 Shell 本来就是 explorer.exe' }
+                } catch { $out += ('✗ 恢复 Shell 失败：' + $_.Exception.Message) }
+                $n = 0
+                try {
+                    foreach ($k in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue)) {
+                        try {
+                            $dbg = [string](Get-ItemPropertyValue -Path $k.PSPath -Name 'Debugger' -ErrorAction Stop)
+                            if ($dbg) { $lines += ($k.PSChildName + ' = ' + $dbg); Remove-ItemProperty -Path $k.PSPath -Name 'Debugger' -ErrorAction Stop; $n++; $out += ('回读：已解除 IFEO 劫持 ' + $k.PSChildName) }
+                        } catch { }
+                    }
+                } catch { }
+                if ($n -eq 0) { $out += '回读：没有 IFEO 劫持项' }
+                if ($lines.Count -gt 0) {
+                    try { [IO.File]::WriteAllLines($bk, $lines, (New-Object Text.UTF8Encoding($false))); $out += '回读：原值已写入备份，改坏了照备份改回来' } catch { }
+                }
+                $out += '结论：主页与登录项已恢复 ✓ 浏览器重开一次才认新主页'
+                $out
+            }
+        }
+        'fixpopup'    = @{ Name = '清 hosts 与可疑计划任务'; Admin = $true; Danger = $true; Hint = '清掉 hosts 里被写入的条目（备份 hosts.bak_cntr）并停用 Temp / 公共目录里的计划任务；用户目录里的只记录不动'
+            Run = {
+                $out = @()
+                $bk = Join-Path $env:TEMP ('cntr_popup_backup_' + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.txt')
+                $lines = @()
+                $hp = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+                if (Test-Path -LiteralPath $hp) {
+                    try {
+                        $ht = @(Get-Content -LiteralPath $hp -ErrorAction Stop)
+                        Copy-Item -LiteralPath $hp -Destination ($hp + '.bak_cntr') -Force -ErrorAction SilentlyContinue
+                        $keep = @()
+                        $drop = 0
+                        foreach ($l in $ht) {
+                            if ($l -match '^\s*#' -or $l -notmatch '\S' -or $l -match '127\.0\.0\.1|localhost|::1') { $keep += $l }
+                            else { $lines += ('hosts: ' + $l); $drop++ }
+                        }
+                        if ($drop -gt 0) {
+                            [IO.File]::WriteAllLines($hp, $keep, (New-Object Text.UTF8Encoding($false)))
+                            $out += ('回读：hosts 清掉 ' + $drop + ' 条，原文件备份为 hosts.bak_cntr')
+                        } else { $out += '回读：hosts 干净，没有额外条目' }
+                    } catch { $out += ('✗ 改 hosts 失败（可能要管理员）：' + $_.Exception.Message) }
+                }
+                $n = 0
+                try {
+                    foreach ($t in @(Get-ScheduledTask -ErrorAction Stop)) {
+                        if ([string]$t.TaskPath -like '\Microsoft\*') { continue }
+                        $exe = ''
+                        try { $exe = [string]$t.Actions[0].Execute } catch { }
+                        if ($exe -and ($exe -match '\\Temp\\|\\Users\\Public\\|\\ProgramData\\Temp')) {
+                            try {
+                                Disable-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop | Out-Null
+                                $lines += ('计划任务: ' + $t.TaskPath + $t.TaskName + ' -> ' + $exe)
+                                $n++
+                                $out += ('回读：已停用计划任务 ' + $t.TaskPath + $t.TaskName)
+                            } catch { }
+                        } elseif ($exe -match '\\AppData\\') {
+                            $out += ('留手：' + $t.TaskName + ' 跑在用户目录里（' + $exe + '），像是网盘/输入法自带的升级任务，没停用')
+                        }
+                    }
+                } catch { }
+                if ($n -eq 0) { $out += '回读：没有停用计划任务（都已停用或需要管理员）' }
+                if ($lines.Count -gt 0) {
+                    try { [IO.File]::WriteAllLines($bk, $lines, (New-Object Text.UTF8Encoding($false))); $out += ('回读：改动清单已记录 ' + $bk) } catch { }
+                }
+                $out += '结论：hosts 与可疑计划任务清完 ✓ 想恢复就按备份文件还原；启动项里可疑的没动，留给你自己判断'
+                $out
+            }
+        }
+        'fixbsod'     = @{ Name = '关蓝屏自动重启'; Admin = $true; Danger = $true; Hint = '关闭「系统失败时自动重新启动」并清掉 60 天前的旧转储文件'
+            Run = {
+                $out = @()
+                $cr = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+                try {
+                    $old = Get-ItemPropertyValue -Path $cr -Name AutoReboot -ErrorAction SilentlyContinue
+                    Set-ItemProperty -Path $cr -Name AutoReboot -Value 0 -ErrorAction Stop
+                    $out += ('回读：AutoReboot ' + $old + ' → 0（下次蓝屏会停在错误码页面，不闪一下重启）')
+                } catch { $out += ('✗ 改自动重启失败：' + $_.Exception.Message) }
+                $dir = Join-Path $env:SystemRoot 'Minidump'
+                if (Test-Path -LiteralPath $dir) {
+                    $cut = (Get-Date).AddDays(-60)
+                    $n = 0
+                    foreach ($f2 in @(Get-ChildItem -LiteralPath $dir -Filter '*.dmp' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cut })) {
+                        try { Remove-Item -LiteralPath $f2.FullName -Force; $n++ } catch { }
+                    }
+                    $out += ('回读：已清理 60 天前的旧转储 ' + $n + ' 个')
+                }
+                $out += '结论：设置好了 ✓ 下次真蓝屏时把屏幕上的那一串 0x... 拍下来，回这页看对应原因'
+                $out
+            }
+        }
+        'fixchkdsk'   = @{ Name = '排队 chkdsk'; Admin = $true; Danger = $true; Hint = '把 chkdsk C: /f 排到下次重启执行，重启时先扫盘再进系统'
+            Run = {
+                $out = @()
+                $out += '开始：正在把 C 盘检查排进重启队列'
+                try {
+                    $p1 = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList '/c echo Y| chkdsk C: /f' -Wait -PassThru -WindowStyle Hidden
+                    $out += ('回读：chkdsk 已受理，退出码 ' + $p1.ExitCode)
+                } catch { $out += ('✗ 提交失败：' + $_.Exception.Message) }
+                try {
+                    $d2 = (& (Join-Path $env:SystemRoot 'System32\fsutil.exe') dirty query C:) 2>$null | Out-String
+                    $out += ('回读：' + $d2.Trim())
+                } catch { }
+                $out += '结论：已排队 ✓ 下次重启时 Windows 会先扫 C 盘（可能半小时以上，别中途断电）'
+                $out
+            }
+        }
+    }
+
+    $Script:RepairCheckTools = [ordered]@{
+        'diagall'   = '系统修复体检'
+        'files'     = '系统文件完整性'
+        'bsod'      = '蓝屏与崩溃记录'
+        'svc'       = '核心系统服务'
+        'update'    = 'Windows 更新组件'
+        'net'       = '网络协议栈与服务'
+        'hijack'    = '主页与浏览器劫持'
+        'lnk'       = '快捷方式被塞网址'
+        'popup'     = '弹窗与广告来源'
+        'disk'      = '磁盘与文件系统'
+    }
+
+    $Script:RepairBtnMap = @{}
+    $rsp = 0
+    $rdi = 0
+    $repTip = New-Object System.Windows.Forms.ToolTip
+    $repTip.AutoPopDelay = 12000
+    $repTip.InitialDelay = 200
+    $repOrder = @('diagall', 'files', 'bsod', 'svc', 'update', 'net', 'hijack', 'lnk', 'popup', 'disk', 'fixsvc', 'fixlnk', 'fixsfc', 'fixupdate', 'fixhijack', 'fixpopup', 'fixbsod', 'fixchkdsk')
+    # 排位规则：同一种颜色的按钮连成一片、并且一律压在末尾（从后往前排），中间不许夹别的颜色。
+    # 深灰（只读）→ 绿（安全修复）→ 红（⚠ 改系统），三块各自连续，最后一格必须是红。
+    $repRank = @()
+    foreach ($k0 in $repOrder) {
+        if ($Script:RepairFix.Contains($k0)) {
+            if ($Script:RepairFix[$k0].Danger) { $repRank += 2 } else { $repRank += 1 }
+        } else { $repRank += 0 }
+    }
+    $repPos = Get-ColorPackPos -Keys $repOrder -Ranks $repRank
+    foreach ($rkey in $repOrder) {
+        $isFix = $Script:RepairFix.Contains($rkey)
+        if ($isFix) { $rt = $Script:RepairFix[$rkey] } else { $rt = $null }
+        $rcap = ''
+        if ($isFix) { $rcap = [string]$rt.Name } else { $rcap = [string]$Script:RepairCheckTools[$rkey] }
+        if ($isFix -and $rt.Danger) { $rcap = $rcap + '　⚠' }
+        $rb = New-Object System.Windows.Forms.Button
+        $rb.Text = $rcap
+        $rb.Tag = $rkey
+        $rb.Dock = 'Fill'
+        $rb.Margin = New-Object System.Windows.Forms.Padding(5, 4, 5, 4)
+        $rb.FlatStyle = 'Flat'
+        $rb.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $rb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+        $rb.FlatAppearance.BorderSize = 1
+        if ($isFix -and $rt.Danger) {
+            $rb.BackColor = $btnDngBg
+            $rb.ForeColor = $btnDngFg
+            $rb.FlatAppearance.BorderColor = $btnDngBd
+        } elseif ($isFix) {
+            $rb.BackColor = $btnSafeBg
+            $rb.ForeColor = $btnSafeFg
+            $rb.FlatAppearance.BorderColor = $btnSafeBd
+        } else {
+            $rb.BackColor = $btnGrayBg
+            $rb.ForeColor = $btnGrayFg
+            $rb.FlatAppearance.BorderColor = $btnGrayBd
+        }
+        if ($isFix) {
+            $repTip.SetToolTip($rb, ('实际执行：' + $rt.Hint + $(if ($rt.Admin) { '　（需要管理员）' } else { '' })))
+        } else {
+            $repTip.SetToolTip($rb, '只读体检：只读取状态并给结论，不改任何设置')
+        }
+        $rb.Add_Click({ Invoke-RepairTool ([string]$this.Tag) })
+        $Script:RepairBtnMap[$rkey] = $rb
+        $rp = [int]$repPos[$rkey]
+        $repGrid.Controls.Add($rb, ($rp % 3), [int][Math]::Floor($rp / 3))
+    }
+
+    function Add-RepairText {
+        param($Text, $Color)
+        $p0 = $repOut.TextLength
+        $repOut.AppendText($Text)
+        if ($Color -ne $null) {
+            $repOut.Select($p0, $Text.Length)
+            $repOut.SelectionColor = $Color
+            $repOut.SelectionLength = 0
+        }
+        $repOut.SelectionStart = $repOut.TextLength
+        $repOut.ScrollToCaret()
+        try { [IO.File]::AppendAllText($Script:RepairLogPath, $Text, (New-Object Text.UTF8Encoding($true))) } catch { }
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+
+    function Invoke-RepairTool {
+        param([string]$Key)
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        $C3 = [System.Drawing.Color]::FromArgb(74, 222, 128)
+        $C4 = [System.Drawing.Color]::FromArgb(239, 107, 107)
+        $pb = $Script:RepairBtnMap[$Key]
+        if (-not $pb) { return }
+
+        # 体检类：跑 Repair-Diag，按 Key 取本项结论
+        if (-not $Script:RepairFix.Contains($Key)) {
+            $pb.Enabled = $false
+            $cap0 = [string]$pb.Text
+            $pb.Text = '体检中…'
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($Key -eq 'diagall') { Add-RepairText ('▶ 系统修复体检　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1 }
+            else { Add-RepairText ('▶ 体检：' + [string]$Script:RepairCheckTools[$Key] + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1 }
+            try {
+                $all = @(Repair-Diag)
+                $pick2 = @($all)
+                if ($Key -ne 'diagall') { $pick2 = @($all | Where-Object { $_.Key -eq $Key }) }
+                $badN = 0
+                $warnN = 0
+                foreach ($it in $pick2) {
+                    $tagColor = $C3
+                    if ($it.Status -eq 'FAIL') { $tagColor = $C4; $badN++ }
+                    elseif ($it.Status -eq 'WARN') { $tagColor = [System.Drawing.Color]::FromArgb(250, 204, 21); $warnN++ }
+                    Add-RepairText ('  【' + [string]$it.Status + '】' + $it.Name + "`r`n") $tagColor
+                    foreach ($ln in @($it.Lines)) { Add-RepairText ('     ' + [string]$ln + "`r`n") $(if ([string]$ln -match '^结论：') { $C3 } else { $C2 }) }
+                }
+                if ($Key -eq 'diagall') {
+                    Add-RepairText ("`r`n") $null
+                    if ($badN -eq 0 -and $warnN -eq 0) { Add-RepairText ('结论：9 项全过 ✓ 这台机器目前没有能在这页修的毛病' + "`r`n`r`n") $C3 }
+                    else { Add-RepairText ('结论：异常 ' + $badN + ' 项、警告 ' + $warnN + ' 项 → 按上面每组结论点对应的修复按钮' + "`r`n`r`n") $C1 }
+                } else {
+                    Add-RepairText ("`r`n") $null
+                }
+            } catch {
+                Add-RepairText ('  ✗ 执行出错：' + $_.Exception.Message + "`r`n`r`n") $C4
+            } finally {
+                $pb.Enabled = $true
+                $pb.Text = $cap0
+                [System.Windows.Forms.Application]::DoEvents()
+            }
+            return
+        }
+
+        # 修复类
+        $rt = $Script:RepairFix[$Key]
+        if ($rt.Admin -and -not $Script:IsAdmin) {
+            Add-RepairText ('✗ ' + $rt.Name + '：这个动作要管理员权限。点左侧导航底部「以管理员重启」，重启后再点一次。' + "`r`n`r`n") $C4
+            return
+        }
+        if ($rt.Danger) {
+            $msg = '「' + $rt.Name + '」会直接改动系统设置。' + [char]13 + [char]10 + [char]13 + [char]10 + '实际执行：' + $rt.Hint + [char]13 + [char]10 + [char]13 + [char]10 + '确定现在执行吗？'
+            $r = [System.Windows.Forms.MessageBox]::Show($msg, '确认执行', 'YesNo', 'Warning', 'Button2')
+            if ($r -ne [System.Windows.Forms.DialogResult]::Yes) {
+                Add-RepairText ('· 已取消：' + $rt.Name + '（没有改任何东西）' + "`r`n`r`n") $C2
+                return
+            }
+        }
+        $cap0 = [string]$pb.Text
+        $pb.Enabled = $false
+        $pb.Text = '执行中…'
+        [System.Windows.Forms.Application]::DoEvents()
+        Add-RepairText ('▶ ' + $rt.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
+        Add-RepairText ('   实际执行：' + $rt.Hint + "`r`n") $C2
+        try {
+            foreach ($ln in @(& $rt.Run)) {
+                $col = $null
+                if ([string]$ln -match '^结论：') { $col = $C3 }
+                elseif ([string]$ln -match '^✗') { $col = $C4 }
+                Add-RepairText ('   ' + [string]$ln + "`r`n") $col
+            }
+        } catch {
+            Add-RepairText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
+        } finally {
+            $pb.Enabled = $true
+            $pb.Text = $cap0
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+        Add-RepairText ("`r`n") $null
+    }
+
+    function Show-RepairIntro {
+        $C1 = [System.Drawing.Color]::FromArgb(96, 165, 250)
+        $C2 = [System.Drawing.Color]::FromArgb(154, 163, 178)
+        Add-RepairText ('系统修复 · 18 个按钮：10 深灰只读、2 绿安全修复、6 红 ⚠ 改系统；同色连成一片、红的压在最后两排。' + "`r`n`r`n") $C1
+        Add-RepairText ('  · 只读体检：系统修复体检（一键全查）+ 9 项单项复查，只读状态、只给结论，不动设置。' + "`r`n") $C2
+        Add-RepairText ('  · 安全修复：启用核心服务、清快捷方式网址 —— 把停掉的服务拉起来、把快捷方式参数里的网址清空。' + "`r`n") $C2
+        Add-RepairText ('  · ⚠ 改系统：修系统文件 sfc / 重置更新组件 / 恢复主页与登录项 / 清 hosts 与可疑计划任务 / 关蓝屏自动重启。' + "`r`n") $C2
+        Add-RepairText ('  · ⚠ 谨慎：排队 chkdsk —— 重启时扫盘，可能半小时以上，中途别断电。' + "`r`n`r`n") $C2
+        Add-RepairText ('  · 都是「能开机状态下」能修的毛病，动手前后各回读一次状态，不靠猜。' + "`r`n") $C2
+        Add-RepairText ('  · 改系统的动作一律先备份：hosts → hosts.bak_cntr、劫持原值 → %TEMP%\cntr_hijack_backup_*.txt、' + "`r`n") $C2
+        Add-RepairText ('    更新缓存 → SoftwareDistribution.old_<时间>。' + "`r`n") $C2
+        Add-RepairText ('  · 协议栈重置没放在这一页：跟「诊断修复 → 网络修复工具」里的「重置 Winsock / 重置 TCP/IP」是同一件事，重复了，只留那一处。' + "`r`n`r`n") $C2
+    }
+
+    $btnRepCopy = New-Object System.Windows.Forms.Button
+    $btnRepCopy.Text = '复制结果'
+    $btnRepCopy.Location = New-Object System.Drawing.Point(14, 9)
+    $btnRepCopy.Size = New-Object System.Drawing.Size(104, 32)
+    $btnRepCopy.FlatStyle = 'Flat'
+    $btnRepCopy.BackColor = $accent
+    $btnRepCopy.ForeColor = [System.Drawing.Color]::White
+    $btnRepCopy.FlatAppearance.BorderColor = $accent
+    $btnRepCopy.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnRepCopy.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnRepCopy.Add_Click({
+            try { Set-TextSafe $repOut.Text; $btnRepCopy.Text = '已复制' } catch {
+                [System.Windows.Forms.MessageBox]::Show('复制失败：' + $_.Exception.Message, '提示', 'OK', 'Warning') | Out-Null
+            }
+        })
+    $repFoot.Controls.Add($btnRepCopy)
+
+    $btnRepClear = New-Object System.Windows.Forms.Button
+    $btnRepClear.Text = '清空输出'
+    $btnRepClear.Location = New-Object System.Drawing.Point(124, 9)
+    $btnRepClear.Size = New-Object System.Drawing.Size(96, 32)
+    $btnRepClear.FlatStyle = 'Flat'
+    $btnRepClear.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnRepClear.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $btnRepClear.FlatAppearance.BorderSize = 0
+    $btnRepClear.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnRepClear.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnRepClear.Add_Click({ $repOut.Clear(); Show-RepairIntro })
+    $repFoot.Controls.Add($btnRepClear)
+
+    $btnRepSave = New-Object System.Windows.Forms.Button
+    $btnRepSave.Text = '导出结果'
+    $btnRepSave.Location = New-Object System.Drawing.Point(226, 9)
+    $btnRepSave.Size = New-Object System.Drawing.Size(96, 32)
+    $btnRepSave.FlatStyle = 'Flat'
+    $btnRepSave.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnRepSave.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $btnRepSave.FlatAppearance.BorderSize = 0
+    $btnRepSave.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnRepSave.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnRepSave.Add_Click({
+            try {
+                $f = Join-Path (Get-DesktopDir) ('CNTR系统修复_' + (Get-Date).ToString('yyyyMMdd_HHmm') + '.txt')
+                [IO.File]::WriteAllText($f, $repOut.Text, (New-Object Text.UTF8Encoding($true)))
+                Add-Log ('系统修复结果已导出到桌面：' + $f)
+                $btnRepSave.Text = '已导出'
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show('导出失败：' + $_.Exception.Message, '提示', 'OK', 'Warning') | Out-Null
+            }
+        })
+    $repFoot.Controls.Add($btnRepSave)
+
+    $btnRepBack = New-Object System.Windows.Forms.Button
+    $btnRepBack.Text = '返回体检列表'
+    $btnRepBack.Location = New-Object System.Drawing.Point(328, 9)
+    $btnRepBack.Size = New-Object System.Drawing.Size(110, 32)
+    $btnRepBack.FlatStyle = 'Flat'
+    $btnRepBack.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $btnRepBack.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $btnRepBack.FlatAppearance.BorderSize = 0
+    $btnRepBack.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnRepBack.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $btnRepBack.Add_Click({ Show-MainView })
+    $repFoot.Controls.Add($btnRepBack)
+
+    $lblRepLog = New-Object System.Windows.Forms.Label
+    $lblRepLog.Text = '执行记录同时写入「CNTR-系统修复日志.txt」（在系统临时目录）'
+    $lblRepLog.Location = New-Object System.Drawing.Point(452, 17)
+    $lblRepLog.AutoSize = $true
+    $lblRepLog.ForeColor = [System.Drawing.Color]::FromArgb(107, 115, 130)
+    $lblRepLog.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+    $repFoot.Controls.Add($lblRepLog)
+
+    function Show-RepairView {
+        if ($panelPrint.Visible) { $panelPrint.Visible = $false }
+        $split.Visible = $false
+        if ($panelSys.Visible) { $panelSys.Visible = $false }
+        if ($panelNet.Visible) { $panelNet.Visible = $false }
+        if ($panelDiag.Visible) { $panelDiag.Visible = $false }
+        if ($panelFix.Visible) { $panelFix.Visible = $false }
+        if ($panelUpd.Visible) { $panelUpd.Visible = $false }
+        if ($panelClean.Visible) { $panelClean.Visible = $false }
+        if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
+        if ($panelSnd.Visible) { $panelSnd.Visible = $false }
+        $panelRepair.Visible = $true
+        $panelRepair.BringToFront()
+        Set-NavActive $btnFixSys
+        if ($repOut.TextLength -eq 0) { Show-RepairIntro }
+        $repOut.SelectionStart = 0
+        $repOut.ScrollToCaret()
+    }
+
 
     # ===== 声卡检测与通道对齐（v1.9.7）：查输出/输入通道指向与格式，真改默认设备与端点格式 =====
     # 注：MMDevices 的端点属性键归 SYSTEM 所有，管理员也写不进（实测拒绝访问），
@@ -6794,13 +7754,13 @@ public static class AudioProbe {
         $sb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $sb.FlatAppearance.BorderSize = 1
         if ($st.Danger) {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
+            $sb.BackColor = $btnDngBg
+            $sb.ForeColor = $btnDngFg
+            $sb.FlatAppearance.BorderColor = $btnDngBd
         } else {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $sb.BackColor = $btnGrayBg
+            $sb.ForeColor = $btnGrayFg
+            $sb.FlatAppearance.BorderColor = $btnGrayBd
         }
         $sndTip.SetToolTip($sb, ('实际执行：' + $st.Hint + $(if ($st.Admin) { '　（需要管理员）' } else { '' })))
         $sb.Add_Click({ Invoke-SndTool ([string]$this.Tag) })
@@ -6963,6 +7923,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         if ($panelPrint.Visible) { $panelPrint.Visible = $false }
         if ($panelSnd.Visible) { $panelSnd.Visible = $false }
         $panelSnd.Visible = $true
@@ -7690,8 +8651,8 @@ public static class AudioProbe {
         Add-CleanText ('   用时 ' + [int]$sw.Elapsed.TotalSeconds + ' 秒' + "`r`n`r`n") $C2
     }
 
-    # 显式顺序：前三行全白（只读 + 安全清理），后两行是带 ⚠ 或绿色的
-    $corder = @('cleancheck', 'cleanscan', 'cleanbig', 'cleantemp', 'cleantempwin', 'cleanthumb', 'cleanprefetch', 'cleandump', 'cleandelivery', 'cleanrecycle', 'cleanwu', 'cleanbrowser', 'cleanhiber', 'cleanonesafe')
+    # 显式顺序：前 9 个（只读 + 安全清理）排进 3×3 网格；底下一行先绿（一键安全清理）、再 4 个红（⚠），红的一律压最右
+    $corder = @('cleancheck', 'cleanscan', 'cleanbig', 'cleantemp', 'cleantempwin', 'cleanthumb', 'cleanprefetch', 'cleandump', 'cleandelivery', 'cleanonesafe', 'cleanrecycle', 'cleanwu', 'cleanbrowser', 'cleanhiber')
     if ($corder.Count -ne @($Script:CleanTools.Keys).Count -or @($corder | Where-Object { -not $Script:CleanTools.Contains($_) }).Count -gt 0) { $corder = @($Script:CleanTools.Keys) }
     $pi = 0
     foreach ($ckey in $corder) {
@@ -7708,17 +8669,17 @@ public static class AudioProbe {
         $cb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $cb.FlatAppearance.BorderSize = 1
         if ($ckey -eq 'cleanonesafe') {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 90, 70)
+            $cb.BackColor = $btnSafeBg
+            $cb.ForeColor = $btnSafeFg
+            $cb.FlatAppearance.BorderColor = $btnSafeBd
         } elseif ($ct.Danger) {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
+            $cb.BackColor = $btnDngBg
+            $cb.ForeColor = $btnDngFg
+            $cb.FlatAppearance.BorderColor = $btnDngBd
         } else {
-            $cb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $cb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $cb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $cb.BackColor = $btnGrayBg
+            $cb.ForeColor = $btnGrayFg
+            $cb.FlatAppearance.BorderColor = $btnGrayBd
         }
         $cleanTip.SetToolTip($cb, ('实际执行：' + $ct.Hint + $(if ($ct.Admin) { '　（需要管理员）' } else { '' })))
         $cb.Add_Click({ Invoke-CleanTool ([string]$this.Tag) })
@@ -7824,6 +8785,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         $panelClean.Visible = $true
         $panelClean.BringToFront()
         Set-NavActive $btnClean
@@ -8614,7 +9576,7 @@ public static class AudioProbe {
         'swaio'    = @{ Name = '一键卸载并清残留'; Hint = '卸载 → 自动扫残留 → 弹框确认 → 删除 → 回读，一条龙'; Admin = $true; Danger = $true }
     }
 
-    $sorder = @('swdetail', 'swscan', 'swopen', 'swuninst', 'swclean', 'swaio')
+    $sorder = @('swdetail', 'swscan', 'swopen', 'swaio', 'swuninst', 'swclean')
     $si = 0
     foreach ($sk in $sorder) {
         $st = $Script:SwTools[$sk]
@@ -8630,17 +9592,17 @@ public static class AudioProbe {
         $sb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $sb.FlatAppearance.BorderSize = 1
         if ($sk -eq 'swaio') {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(52, 90, 70)
+            $sb.BackColor = $btnSafeBg
+            $sb.ForeColor = $btnSafeFg
+            $sb.FlatAppearance.BorderColor = $btnSafeBd
         } elseif ($st.Danger) {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(42, 29, 31)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(248, 113, 113)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(107, 42, 46)
+            $sb.BackColor = $btnDngBg
+            $sb.ForeColor = $btnDngFg
+            $sb.FlatAppearance.BorderColor = $btnDngBd
         } else {
-            $sb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $sb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $sb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $sb.BackColor = $btnGrayBg
+            $sb.ForeColor = $btnGrayFg
+            $sb.FlatAppearance.BorderColor = $btnGrayBd
         }
         $uninstTip.SetToolTip($sb, ('实际执行：' + $st.Hint + $(if ($st.Admin) { '　（需要管理员）' } else { '' })))
         $sb.Add_Click({ Invoke-SwTool ([string]$this.Tag) })
@@ -8745,6 +9707,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         $panelUninst.Visible = $true
         $panelUninst.BringToFront()
         Set-NavActive $btnSwUn
@@ -9068,14 +10031,15 @@ public static class AudioProbe {
         $form.Close()
     }
 
-    # 第一排只放查看/回滚类，两个绿色动作统一挪到第二排并排
+    # 排序规则（全局统一）：查看/回滚这类普通按钮排在前面，同色的一律归到末尾 ——
+    # 所以先把「打开更新目录」提到第二排第一个，两个绿色动作（立即更新 / 重启程序生效）放最后两个
     $updBtns = @(
         @{ Text = '检查更新'; Action = 'check' },
         @{ Text = '从内置恢复'; Action = 'rollback' },
         @{ Text = '打开 GitHub 页面'; Action = 'gh' },
+        @{ Text = '打开更新目录'; Action = 'dir' },
         @{ Text = '立即更新'; Action = 'apply' },
-        @{ Text = '重启程序生效'; Action = 'restart' },
-        @{ Text = '打开更新目录'; Action = 'dir' }
+        @{ Text = '重启程序生效'; Action = 'restart' }
     )
     $ui2 = 0
     foreach ($spec in $updBtns) {
@@ -9089,13 +10053,13 @@ public static class AudioProbe {
         $b2.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $b2.FlatAppearance.BorderSize = 1
         if ($spec.Action -eq 'apply' -or $spec.Action -eq 'restart') {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(24, 38, 32)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(198, 228, 208)
+            $b2.BackColor = $btnSafeBg
+            $b2.ForeColor = $btnSafeFg
+            $b2.FlatAppearance.BorderColor = $btnSafeBd
         } else {
-            $b2.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
-            $b2.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-            $b2.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
+            $b2.BackColor = $btnGrayBg
+            $b2.ForeColor = $btnGrayFg
+            $b2.FlatAppearance.BorderColor = $btnGrayBd
         }
         $b2.Add_Click({
             $act = [string]$this.Tag
@@ -9203,6 +10167,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         $panelUpd.Visible = $true
         $panelUpd.BringToFront()
         Set-NavActive $btnUpd
@@ -9217,6 +10182,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         $split.Visible = $false
         if ($panelSys.Visible) { $panelSys.Visible = $false }
@@ -9259,6 +10225,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if ($panelSys.Visible) { $panelSys.Visible = $false }
         if ($panelNet.Visible) { $panelNet.Visible = $false }
@@ -9280,6 +10247,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if (-not $Script:SysLoaded) {
             $sysLv.Items.Clear()
@@ -9316,6 +10284,7 @@ public static class AudioProbe {
         if ($panelUpd.Visible) { $panelUpd.Visible = $false }
         if ($panelClean.Visible) { $panelClean.Visible = $false }
         if ($panelUninst.Visible) { $panelUninst.Visible = $false }
+        if ($panelRepair.Visible) { $panelRepair.Visible = $false }
         if ($panelFix.Visible) { $panelFix.Visible = $false }
         if (-not $Script:NetLoaded) {
             $netLv.Items.Clear()
@@ -9655,7 +10624,7 @@ public static class AudioProbe {
                             'net' { $btnNet.PerformClick() }
                             'audio' { $btnAudio.PerformClick() }
                             'app' { $btnApp.PerformClick() }
-                            'web' { $btnWeb.PerformClick() }
+                            'web' { $btnApp.PerformClick() }
                             default { $btnScan.PerformClick() }
                         }
                     }
@@ -9671,7 +10640,7 @@ public static class AudioProbe {
         $Script:LastScanMode = $Mode
         Show-MainView
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $btnScan.Enabled = $false; $btnNet.Enabled = $false; $btnAudio.Enabled = $false; $btnApp.Enabled = $false; $btnWeb.Enabled = $false
+        $btnScan.Enabled = $false; $btnNet.Enabled = $false; $btnAudio.Enabled = $false; $btnApp.Enabled = $false
         try {
             $Script:Results.Clear()
             $Script:Fixes = @{}
@@ -9679,8 +10648,8 @@ public static class AudioProbe {
             $steps = @()
             if ($Mode -eq 'all' -or $Mode -eq 'audio') { $steps += 'audio' }
             if ($Mode -eq 'all' -or $Mode -eq 'net') { $steps += 'net' }
-            if ($Mode -eq 'all' -or $Mode -eq 'app') { $steps += 'app' }
-            if ($Mode -eq 'all' -or $Mode -eq 'web') { $steps += 'web' }
+            # 网页直播已经并进「环境」：扫环境时把网页那几项一起扫了，列表里模块仍是「环境」
+            if ($Mode -eq 'all' -or $Mode -eq 'app' -or $Mode -eq 'web') { $steps += 'app' }
             # 一块一块扫，扫完一块就把这一块的结果铺到列表上，整轮不再是一声不吭地卡住
             $stepCn = @{ 'audio' = '音频'; 'net' = '网络'; 'app' = '环境'; 'web' = '网页直播' }
             for ($si = 0; $si -lt $steps.Count; $si++) {
@@ -9688,7 +10657,7 @@ public static class AudioProbe {
                 switch ($steps[$si]) {
                     'audio' { Invoke-AudioChecks }
                     'net' { Invoke-NetworkChecks }
-                    'app' { Invoke-AppChecks }
+                    'app' { Invoke-AppChecks; Invoke-WebChecks }
                     'web' { Invoke-WebChecks }
                 }
                 $swStep.Stop()
@@ -9703,7 +10672,7 @@ public static class AudioProbe {
             [System.Windows.Forms.MessageBox]::Show(('体检出错：' + $_.Exception.Message), '错误', 'OK', 'Error') | Out-Null
         } finally {
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
-            $btnScan.Enabled = $true; $btnNet.Enabled = $true; $btnAudio.Enabled = $true; $btnApp.Enabled = $true; $btnWeb.Enabled = $true
+            $btnScan.Enabled = $true; $btnNet.Enabled = $true; $btnAudio.Enabled = $true; $btnApp.Enabled = $true
         }
     }
 
@@ -9711,7 +10680,6 @@ public static class AudioProbe {
     $btnNet.Add_Click({ Do-Scan 'net' })
     $btnAudio.Add_Click({ Do-Scan 'audio' })
     $btnApp.Add_Click({ Do-Scan 'app' })
-    $btnWeb.Add_Click({ Do-Scan 'web' })
     $btnSys.Add_Click({ Show-SysView })
 
     # 提权重启
@@ -10317,7 +11285,7 @@ public static class AudioProbe {
             if ($Panel -in @('net', 'audio', 'app', 'web')) {
                 Do-Scan $Panel
             } elseif ($Panel -eq '') {
-                [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 已就绪。展开左侧「本机体检」后点「全面体检」查全项；只查一块点网络 / 音频 / 环境 / 网页直播' + "`r`n"))
+                [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 已就绪。展开左侧「本机体检」后点「全面体检」查全项；只查一块点网络 / 音频 / 环境（含网页直播）' + "`r`n"))
             } else {
                 [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 直接打开指定视图，已跳过自动体检' + "`r`n"))
             }
@@ -10350,6 +11318,8 @@ public static class AudioProbe {
                                 Show-SndView
                             } elseif ($Panel -eq 'print') {
                                 Show-PrintView
+                            } elseif ($Panel -eq 'repair') {
+                                Show-RepairView
                             } elseif ($Panel -eq 'upd') {
                                 Show-UpdView
                             }
