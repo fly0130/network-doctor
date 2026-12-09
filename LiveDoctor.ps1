@@ -17,7 +17,7 @@ elseif ($PSScriptRoot) { $Script:Root = $PSScriptRoot }
 else { $Script:Root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $Script:Root) { $Script:Root = (Get-Location).Path }
 # 版本号：改功能就往上加。只改文案/修小 bug 加第三位（1.0.0 → 1.0.1），加新功能加第二位（→ 1.1.0）。
-$Script:Version = '1.11.2'
+$Script:Version = '1.11.4'
 $Script:AppName = 'CNTR'
 if ($env:LIVEDOCTOR_CLI -eq '1') { $Cli = $true }
 if ($env:LIVEDOCTOR_PANEL) { $Panel = $env:LIVEDOCTOR_PANEL }
@@ -35,6 +35,9 @@ $Script:IsAdmin = $false
 $Script:PrimaryAdapterName = $null
 $Script:LastRunText = ''
 $Script:LastScanMode = 'all'
+# 列表排序：-1 = 保持扫描顺序；0 状态 / 1 模块 / 2 检查项 / 3 检测结果
+$Script:ListSortCol = -1
+$Script:ListSortAsc = $true
 $Script:SysLoaded = $false
 $Script:SysRows = @()
 $Script:NetLoaded = $false
@@ -2909,16 +2912,39 @@ function Invoke-AllChecks {
 
 # ===================== 报告导出 =====================
 function Get-ReportText {
+    param([string]$Scope = 'all')
+    $scopeCn = @{ 'all' = '全项体检'; 'net' = '网络'; 'audio' = '音频'; 'app' = '环境'; 'web' = '网页直播' }
+    $scopeName = $scopeCn[$Scope]
+    if (-not $scopeName) { $scopeName = '全项体检' }
+    $pick = @()
+    if ($Scope -eq 'net') { $pick = @('网络') }
+    elseif ($Scope -eq 'audio') { $pick = @('音频') }
+    elseif ($Scope -eq 'app') { $pick = @('环境') }
+    elseif ($Scope -eq 'web') { $pick = @('网页直播') }
+    $items = @($Script:Results)
+    if ($pick.Count -gt 0) {
+        $items = @($items | Where-Object {
+                $m = [string]$_.Module
+                $hit = $false
+                foreach ($p in $pick) { if ($m -like ('*' + $p + '*')) { $hit = $true; break } }
+                $hit
+            })
+    }
     $sb = New-Object System.Text.StringBuilder
-    $failCount = @($Script:Results | Where-Object { $_.Status -eq 'FAIL' }).Count
-    $warnCount = @($Script:Results | Where-Object { $_.Status -eq 'WARN' }).Count
+    $failCount = @($items | Where-Object { $_.Status -eq 'FAIL' }).Count
+    $warnCount = @($items | Where-Object { $_.Status -eq 'WARN' }).Count
     [void]$sb.AppendLine(('CNTR — 体检报告　v' + $Script:Version))
     [void]$sb.AppendLine('生成时间：' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))
+    [void]$sb.AppendLine('报告范围：' + $scopeName)
     [void]$sb.AppendLine('主机：' + $env:COMPUTERNAME + '  用户权限：' + $(if ($Script:IsAdmin) { '管理员' } else { '普通用户' }))
-    [void]$sb.AppendLine(('结论：异常 {0} 项，警告 {1} 项，共 {2} 项' -f $failCount, $warnCount, $Script:Results.Count))
+    if ($items.Count -eq 0) {
+        [void]$sb.AppendLine('结论：本次还没有「' + $scopeName + '」的检测结果，请先在对应页面执行一次检测。')
+        return $sb.ToString()
+    }
+    [void]$sb.AppendLine(('结论：异常 {0} 项，警告 {1} 项，共 {2} 项' -f $failCount, $warnCount, $items.Count))
     [void]$sb.AppendLine(''.PadRight(60, '='))
     $lastModule = ''
-    foreach ($r in $Script:Results) {
+    foreach ($r in $items) {
         if ($r.Module -ne $lastModule) {
             [void]$sb.AppendLine('')
             [void]$sb.AppendLine('【' + $r.Module + '】')
@@ -2936,12 +2962,24 @@ function Get-ReportText {
     return $sb.ToString()
 }
 
+function Get-DesktopDir {
+    $d = ''
+    try { $d = [Environment]::GetFolderPath([Environment+SpecialFolder]::Desktop) } catch { }
+    if (-not $d -or -not (Test-Path -LiteralPath $d)) { $d = Join-Path $env:USERPROFILE 'Desktop' }
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+    return $d
+}
+
 function Export-Report {
-    $dir = Join-Path $Script:Root '报告'
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $file = Join-Path $dir ('体检报告_' + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.txt')
-    [IO.File]::WriteAllText($file, (Get-ReportText), (New-Object System.Text.UTF8Encoding($true)))
-    Add-Log ('报告已导出：' + $file)
+    param([string]$Scope = 'all')
+    $scopeCn = @{ 'all' = '全项体检'; 'net' = '网络'; 'audio' = '音频'; 'app' = '环境'; 'web' = '网页直播' }
+    $tag = $scopeCn[$Scope]
+    if (-not $tag) { $tag = '全项体检' }
+    # 默认直接落在桌面，点哪个功能页就只导那一项的结果
+    $dir = Get-DesktopDir
+    $file = Join-Path $dir ('CNTR报告_' + $tag + '_' + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.txt')
+    [IO.File]::WriteAllText($file, (Get-ReportText -Scope $Scope), (New-Object System.Text.UTF8Encoding($true)))
+    Add-Log ('报告已导出到桌面：' + $file)
     return $file
 }
 
@@ -3598,17 +3636,58 @@ public class DarkShellForm : Form {
                         $g.Clear([System.Drawing.Color]::FromArgb(18, 21, 27))
                         $f = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
                         $br = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(158, 167, 181))
+                        $brAct = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(96, 165, 250))
                         $x = 0
+                        $ci = 0
                         foreach ($col in $lvRef.Columns) {
-                            $g.DrawString([string]$col.Text, $f, $br, [float]($x + 9), [float]6)
+                            $label = [string]$col.Text
+                            $route = ($lvRef.Name -eq 'mainlv')
+                            $isSort = ($route -and $Script:ListSortCol -eq $ci)
+                            if ($isSort) {
+                                $arrow = [char]0x25B2
+                                if (-not $Script:ListSortAsc) { $arrow = [char]0x25BC }
+                                $g.DrawString(($label + ' ' + $arrow), $f, $brAct, [float]($x + 9), [float]6)
+                            } else {
+                                $g.DrawString($label, $f, $br, [float]($x + 9), [float]6)
+                            }
                             $x = $x + $col.Width
+                            $ci++
                         }
                         $br.Dispose()
+                        $brAct.Dispose()
                         $f.Dispose()
                         $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 43, 53), 1)
                         $g.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1)
                         $pen.Dispose()
                     } catch { }
+                })
+
+            # 点列头切换排序（只有主列表有这排按钮的语义：状态 / 模块 / 检查项 / 检测结果）
+            $hp.Add_MouseUp({
+                    param($s, $e)
+                    try {
+                        if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+                        $lvRef = $s.Tag
+                        if ($lvRef.Name -ne 'mainlv') { return }
+                        $x = $e.X
+                        $idx = -1
+                        $acc = 0
+                        foreach ($col in $lvRef.Columns) {
+                            if ($x -ge $acc -and $x -lt ($acc + $col.Width)) { $idx = $col.Index; break }
+                            $acc = $acc + $col.Width
+                        }
+                        if ($idx -lt 0) { return }
+                        if ($Script:ListSortCol -eq $idx) { $Script:ListSortAsc = -not $Script:ListSortAsc }
+                        else { $Script:ListSortCol = $idx; $Script:ListSortAsc = $true }
+                        Update-List -Quiet
+                        $s.Invalidate()
+                    } catch {
+                        try { Add-Content -LiteralPath (Join-Path $env:TEMP 'cntr-ui.log') -Value ('SORT ERR: ' + $_.Exception.Message) -Encoding UTF8 } catch { }
+                    }
+                })
+            $hp.Add_MouseMove({
+                    param($s, $e)
+                    try { if ($s.Tag.Name -eq 'mainlv') { $s.Cursor = [System.Windows.Forms.Cursors]::Hand } } catch { }
                 })
 
             $Lv.Add_Resize({
@@ -3952,7 +4031,7 @@ public class DarkShellForm : Form {
         }
     }
 
-    # 组一：本机体检（先确认这台机器本身没毛病，再往下查网络）
+    # 组一：本机体检（先确认这台机器本身没毛病，再往下查网络；网页直播也归到这一组）
     $gMain = Add-NavGroup 'main' '本机体检' 'main'
     $btnScan = New-NavItem '全面体检' $true
     [void]$gMain.Items.Add($btnScan)
@@ -3962,11 +4041,11 @@ public class DarkShellForm : Form {
     [void]$gMain.Items.Add($btnAudio)
     $btnApp = New-NavItem '环境'
     [void]$gMain.Items.Add($btnApp)
-
-    # 组二：诊断修复（网页这一侧的实时状态 + 链路延迟 + 真执行修复）
-    $gDiag = Add-NavGroup 'diag' '诊断修复' 'diag'
     $btnWeb = New-NavItem '网页直播'
-    [void]$gDiag.Items.Add($btnWeb)
+    [void]$gMain.Items.Add($btnWeb)
+
+    # 组二：诊断修复（链路延迟 + 真执行修复）
+    $gDiag = Add-NavGroup 'diag' '诊断修复' 'diag'
     $btnDiag = New-NavItem '延迟与连通测试'
     [void]$gDiag.Items.Add($btnDiag)
     $btnNetFix = New-NavItem '网络修复工具'
@@ -9279,6 +9358,7 @@ public static class AudioProbe {
 
     # 左：ListView
     $lv = New-Object System.Windows.Forms.ListView
+    $lv.Name = 'mainlv'
     $lv.Dock = 'Fill'
     $lv.View = 'Details'
     $lv.FullRowSelect = $true
@@ -9373,7 +9453,7 @@ public static class AudioProbe {
     $lblFixDesc = New-Object System.Windows.Forms.Label
     $lblFixDesc.Text = ''
     $lblFixDesc.Dock = 'Fill'
-    $lblFixDesc.ForeColor = [System.Drawing.Color]::FromArgb(150, 159, 175)
+    $lblFixDesc.ForeColor = [System.Drawing.Color]::FromArgb(196, 204, 218)
     $tlp.Controls.Add($lblFixDesc, 0, 4)
 
     $tbLog = New-Object System.Windows.Forms.RichTextBox
@@ -9383,8 +9463,8 @@ public static class AudioProbe {
     $tbLog.BorderStyle = 'None'
     $tbLog.DetectUrls = $false
     $tbLog.BackColor = [System.Drawing.Color]::FromArgb(15, 17, 21)
-    $tbLog.Font = New-Object System.Drawing.Font('Consolas', 8.5)
-    $tbLog.ForeColor = [System.Drawing.Color]::FromArgb(138, 147, 162)
+    $tbLog.Font = New-Object System.Drawing.Font('Consolas', 9)
+    $tbLog.ForeColor = [System.Drawing.Color]::FromArgb(198, 206, 220)
     $tbLog.Text = ''
     $tlp.Controls.Add($tbLog, 0, 5)
 
@@ -9394,14 +9474,43 @@ public static class AudioProbe {
         param([switch]$Quiet)
         $lv.Items.Clear()
         $map = @{}
-        foreach ($r in $Script:Results) {
+        # 点过列头就按那一列排；没点过保持扫描顺序
+        # 排序键在函数体里算好、包成对象再按属性名排，避免 PS 5.1 里
+        # Sort-Object 的 Expression 脚本块读不到函数内局部变量而整列不生效
+        $rows = @($Script:Results)
+        if ($Script:ListSortCol -ge 0 -and $rows.Count -gt 1) {
+            $scol = [int]$Script:ListSortCol
+            $sasc = [bool]$Script:ListSortAsc
+            $wrap = @()
+            foreach ($r0 in $rows) {
+                $stRank = '3'
+                switch ([string]$r0.Status) {
+                    'FAIL' { $stRank = '0' }
+                    'WARN' { $stRank = '1' }
+                    'INFO' { $stRank = '2' }
+                }
+                $key = ''
+                switch ($scol) {
+                    0 { $key = $stRank + '|' + [string]$r0.Module }
+                    1 { $key = [string]$r0.Module + '|' + $stRank }
+                    2 { $key = [string]$r0.Name }
+                    default { $key = [string]$r0.Detail }
+                }
+                $wrap += New-Object PSObject -Property @{ K = $key; R = $r0 }
+            }
+            $wrap = @($wrap | Sort-Object -Property K)
+            if (-not $sasc) { [array]::Reverse($wrap) }
+            $rows = @()
+            foreach ($w in $wrap) { $rows += $w.R }
+        }
+        foreach ($r in $rows) {
             $txt = ''
             $col = [System.Drawing.Color]::Gray
             switch ($r.Status) {
                 'OK'   { $txt = '● 正常'; $col = [System.Drawing.Color]::FromArgb(74, 222, 128) }
                 'WARN' { $txt = '▲ 警告'; $col = [System.Drawing.Color]::FromArgb(200, 120, 10) }
                 'FAIL' { $txt = '■ 异常'; $col = [System.Drawing.Color]::FromArgb(239, 107, 107) }
-                'INFO' { $txt = '○ 信息'; $col = [System.Drawing.Color]::FromArgb(90, 110, 150) }
+                'INFO' { $txt = '○ 信息'; $col = [System.Drawing.Color]::FromArgb(140, 160, 196) }
             }
             $it = New-Object System.Windows.Forms.ListViewItem($txt)
             [void]$it.SubItems.Add($r.Module)
@@ -9433,15 +9542,15 @@ public static class AudioProbe {
 
         # 自动选中第一个故障项，其次警告项，方便直接看最该修的
         $selIdx = -1
-        for ($i = 0; $i -lt $Script:Results.Count; $i++) {
-            if ($Script:Results[$i].Status -eq 'FAIL') { $selIdx = $i; break }
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            if ($rows[$i].Status -eq 'FAIL') { $selIdx = $i; break }
         }
         if ($selIdx -lt 0) {
-            for ($i = 0; $i -lt $Script:Results.Count; $i++) {
-                if ($Script:Results[$i].Status -eq 'WARN') { $selIdx = $i; break }
+            for ($i = 0; $i -lt $rows.Count; $i++) {
+                if ($rows[$i].Status -eq 'WARN') { $selIdx = $i; break }
             }
         }
-        if ($selIdx -lt 0 -and $Script:Results.Count -gt 0) { $selIdx = 0 }
+        if ($selIdx -lt 0 -and $rows.Count -gt 0) { $selIdx = 0 }
         if ($selIdx -ge 0 -and $lv.Items.Count -gt $selIdx) {
             $lv.Items[$selIdx].Selected = $true
             $lv.Items[$selIdx].Focused = $true
@@ -9641,9 +9750,10 @@ public static class AudioProbe {
 
     $btnReport.Add_Click({
             try {
-                $f = Export-Report
-                $r = [System.Windows.Forms.MessageBox]::Show(('报告已保存到：' + $f + "`r`n`r`n是否打开所在文件夹？"), '导出成功', 'YesNo', 'Information')
-                if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { Start-Process explorer.exe -ArgumentList ('/select,"' + $f + '"') }
+                # 点哪一项就导哪一项：按最近一次执行的功能页范围过滤
+                $f = Export-Report -Scope $Script:LastScanMode
+                $r = [System.Windows.Forms.MessageBox]::Show(('报告已保存到桌面：' + $f + "`r`n`r`n是否打开这个文件？"), '导出成功', 'YesNo', 'Information')
+                if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { Start-Process notepad.exe -ArgumentList ('"' + $f + '"') }
             } catch {
                 [System.Windows.Forms.MessageBox]::Show(('导出失败：' + $_.Exception.Message), '错误', 'OK', 'Error') | Out-Null
             }
@@ -10207,7 +10317,7 @@ public static class AudioProbe {
             if ($Panel -in @('net', 'audio', 'app', 'web')) {
                 Do-Scan $Panel
             } elseif ($Panel -eq '') {
-                [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 已就绪。展开左侧「本机体检」后点「全面体检」查全项；只查一块点网络 / 音频 / 环境，网页直播在「诊断修复」组里' + "`r`n"))
+                [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 已就绪。展开左侧「本机体检」后点「全面体检」查全项；只查一块点网络 / 音频 / 环境 / 网页直播' + "`r`n"))
             } else {
                 [void]$tbLog.AppendText(('[' + (Get-Date).ToString('HH:mm:ss') + '] 直接打开指定视图，已跳过自动体检' + "`r`n"))
             }
@@ -10258,7 +10368,7 @@ public static class AudioProbe {
 if ($Cli) {
     Invoke-AllChecks
     Show-CliReport
-    $f = Export-Report
+    $f = Export-Report -Scope 'all'
     Write-Host ('报告已保存：' + $f) -ForegroundColor DarkGray
     exit 0
 }
