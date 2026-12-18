@@ -4,7 +4,7 @@
 #  兼容 Windows PowerShell 5.1 与 PowerShell 7
 #  用法：双击「启动.bat」，或 powershell -ExecutionPolicy Bypass -File LiveDoctor.ps1
 #       命令行报告模式：powershell -ExecutionPolicy Bypass -File LiveDoctor.ps1 -Cli
-#       命令行诊断模式：LiveDoctor.exe -diag ping|tcping|http|trace|dns|port|ssl|header|conn|lan|mtu
+#       命令行诊断模式：LiveDoctor.exe -diag ping|tcping|http|trace|dns|port|ssl|header|conn|lan|mtu|hijack
 # =====================================================================
 param([switch]$Cli, [string]$Panel = '', [string]$Diag = '', [string]$Target = '', [int]$Dport = 0, [int]$Dcount = 0, [string]$Dtype = '')
 
@@ -17,7 +17,7 @@ elseif ($PSScriptRoot) { $Script:Root = $PSScriptRoot }
 else { $Script:Root = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 if (-not $Script:Root) { $Script:Root = (Get-Location).Path }
 # 版本号：改功能就往上加。只改文案/修小 bug 加第三位（1.0.0 → 1.0.1），加新功能加第二位（→ 1.1.0）。
-$Script:Version = '1.11.5'
+$Script:Version = '1.12.0'
 $Script:AppName = 'CNTR'
 if ($env:LIVEDOCTOR_CLI -eq '1') { $Cli = $true }
 if ($env:LIVEDOCTOR_PANEL) { $Panel = $env:LIVEDOCTOR_PANEL }
@@ -1334,6 +1334,146 @@ function Invoke-DiagDns {
     return $out
 }
 
+function Test-DiagHostMatch {
+    # 域名归并：忽略 www. 前缀，支持 a.com 与 b.a.com 这种父/子域匹配
+    param([string]$A, [string]$B)
+    $a = ($A + '').ToLower()
+    $b = ($B + '').ToLower()
+    if ($a.StartsWith('www.')) { $a = $a.Substring(4) }
+    if ($b.StartsWith('www.')) { $b = $b.Substring(4) }
+    if (-not $a -or -not $b) { return $false }
+    if ($a -eq $b) { return $true }
+    return ($a -like "*.$b" -or $b -like "*.$a")
+}
+
+function Resolve-DiagIPs {
+    # 查 A/AAAA 记录；指定 Server 时走公共 DNS，否则走本机 DNS
+    param([string]$Name, [string]$Server = '')
+    $ips = New-Object System.Collections.Generic.List[string]
+    $err = ''
+    try {
+        if ($Server) { $recs = @(Resolve-DnsName -Name $Name -Server $Server -Type A -ErrorAction Stop) }
+        else { $recs = @(Resolve-DnsName -Name $Name -Type A -ErrorAction Stop) }
+        foreach ($r in $recs) { if ($r.IPAddress) { [void]$ips.Add([string]$r.IPAddress) } }
+    } catch { $err = $_.Exception.Message }
+    try {
+        if ($Server) { $recs6 = @(Resolve-DnsName -Name $Name -Server $Server -Type AAAA -ErrorAction Stop) }
+        else { $recs6 = @(Resolve-DnsName -Name $Name -Type AAAA -ErrorAction Stop) }
+        foreach ($r in $recs6) { if ($r.IPAddress) { [void]$ips.Add([string]$r.IPAddress) } }
+    } catch { }
+    return @{ Ips = @($ips | Sort-Object -Unique); Err = $err }
+}
+
+function Invoke-DiagHijack {
+    # 域名劫持对照：hosts 写死 / 本机 DNS 与公共 DNS 都对不上 / HTTP 被跳转到陌生站点（只读）
+    param([string]$Target, $Yield = $false)
+    $out = New-Object System.Collections.ArrayList
+    $hname = Diag-CleanTarget $Target
+    if (-not $hname) { $hname = 'live.douyin.com' }
+    [void]$out.Add('目标域名：' + $hname)
+    [void]$out.Add('对照：本机 DNS → 阿里 223.5.5.5 → 腾讯 119.29.29.29，再看 HTTP 有没有被跳转到陌生站点（只读，不改设置）')
+    [void]$out.Add('')
+
+    $fail = New-Object System.Collections.Generic.List[string]
+    $warn = New-Object System.Collections.Generic.List[string]
+
+    # 1. hosts 静态映射
+    [void]$out.Add('① hosts 文件')
+    $hostsHit = @()
+    try {
+        $hp = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+        if (Test-Path -LiteralPath $hp) {
+            foreach ($hl in @(Get-Content -LiteralPath $hp -ErrorAction Stop)) {
+                $line = $hl.Trim()
+                if (-not $line -or $line.StartsWith('#')) { continue }
+                $parts = $line -split '\s+'
+                if ($parts.Count -ge 2) {
+                    if (Test-DiagHostMatch $parts[1] $hname) { $hostsHit += ($parts[0] + '  ' + $parts[1]) }
+                }
+            }
+        }
+    } catch { }
+    if ($hostsHit.Count -gt 0) {
+        foreach ($h in $hostsHit) { [void]$out.Add('  命中  ' + $h) }
+        [void]$fail.Add('hosts 把这个域名写死到了别的 IP，先看「系统修复 → 清 hosts 与可疑计划任务」')
+    } else {
+        [void]$out.Add('  没有 hosts 静态映射')
+    }
+    [void]$out.Add('')
+
+    # 2. DNS 对照
+    [void]$out.Add('② DNS 解析对照')
+    $local = Resolve-DiagIPs $hname
+    $ali = Resolve-DiagIPs $hname '223.5.5.5'
+    $dnsp = Resolve-DiagIPs $hname '119.29.29.29'
+    [void]$out.Add('  本机 DNS      → ' + $(if ($local.Ips.Count) { $local.Ips -join '、' } else { '解析失败：' + $local.Err }))
+    [void]$out.Add('  阿里 DNS      → ' + $(if ($ali.Ips.Count) { $ali.Ips -join '、' } else { '不可用：' + $ali.Err }))
+    [void]$out.Add('  腾讯 DNS      → ' + $(if ($dnsp.Ips.Count) { $dnsp.Ips -join '、' } else { '不可用：' + $dnsp.Err }))
+    Diag-UiPump $Yield
+
+    $pub = @($ali.Ips + $dnsp.Ips | Sort-Object -Unique)
+    if ($local.Ips.Count -eq 0) {
+        [void]$warn.Add('本机解析失败：先查本机 DNS 配置，或用「网络修复工具」刷 DNS 缓存')
+    } elseif ($pub.Count -eq 0) {
+        [void]$warn.Add('公共 DNS 对照没查通（出方向 53 端口可能被拦），这一步只能看本机解析')
+    } else {
+        $overlap = @($local.Ips | Where-Object { $pub -contains $_ })
+        if ($overlap.Count -eq 0) {
+            [void]$warn.Add('本机解析出的地址和两家公共 DNS 都对不上，疑似 DNS 劫持/污染；也可能是 CDN 就近节点差异，结合下面的跳转结果一起判断')
+        } else {
+            [void]$out.Add('  对照  本机地址与公共 DNS 有重合，解析方向基本一致')
+        }
+    }
+    [void]$out.Add('')
+
+    # 3. HTTP 跳转
+    [void]$out.Add('③ HTTP 跳转')
+    $url = 'https://' + $hname + '/'
+    $resp = $null
+    try {
+        $req = [System.Net.WebRequest]::Create($url)
+        $req.Method = 'GET'
+        $req.Timeout = 8000
+        $req.ReadWriteTimeout = 8000
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) LiveDoctor/' + $Script:Version
+        $resp = $req.GetResponse()
+        $code = 0
+        try { $code = [int]$resp.StatusCode } catch { }
+        $loc = ''
+        try { $loc = [string]$resp.Headers['Location'] } catch { }
+        [void]$out.Add('  状态  ' + $code + '    请求 ' + $url)
+        if ($loc) {
+            [void]$out.Add('  跳转  → ' + $loc)
+            $locHost = ''
+            try { $locHost = ([Uri]$loc).Host } catch { }
+            if ($locHost -and -not (Test-DiagHostMatch $locHost $hname)) {
+                [void]$fail.Add('HTTP 被跳转到陌生站点（' + $locHost + '），常见于运营商 DNS/HTTP 劫持或路由器被改')
+            }
+        } else {
+            [void]$out.Add('  未发生 3xx 跳转，停留在原始域名')
+        }
+    } catch {
+        [void]$out.Add('  请求失败：' + $_.Exception.Message)
+        [void]$warn.Add('HTTPS 没探到，证书/403/超时都可能；可用「HTTP 头」「SSL 证书」再细看')
+    } finally {
+        try { if ($resp -ne $null) { $resp.Close() } } catch { }
+    }
+    [void]$out.Add('')
+
+    # 4. 结论
+    [void]$out.Add('④ 结论')
+    if ($fail.Count -gt 0) {
+        foreach ($f in $fail) { [void]$out.Add('  ✗ ' + $f) }
+        [void]$out.Add('  说明：读 hosts、对照公共 DNS、抓跳转都是只读判断；真要清 hosts / 刷 DNS，去「系统修复」和「网络修复工具」里点对应按钮。')
+    } elseif ($warn.Count -gt 0) {
+        foreach ($w in $warn) { [void]$out.Add('  ! ' + $w) }
+    } else {
+        [void]$out.Add('  ✓ 解析一致、hosts 干净、无异常跳转，这一项暂未发现域名劫持迹象')
+    }
+    return $out
+}
+
 function Get-DiagPortName {
     param([int]$Port)
     switch ($Port) {
@@ -1928,9 +2068,10 @@ function Invoke-DiagRun {
         'conn' { return (Invoke-DiagConn -Yield $Yield) }
         'lan' { return (Invoke-DiagLan -Yield $Yield) }
         'mtu' { return (Invoke-DiagMtu -Target $Target -Yield $Yield) }
+        'hijack' { return (Invoke-DiagHijack -Target $Target -Yield $Yield) }
         default {
             $o = New-Object System.Collections.ArrayList
-            [void]$o.Add('未知的诊断类型：' + $Mode + '（可选 ping / tcping / http / trace / dns / port / ssl / header / conn / lan / mtu）')
+            [void]$o.Add('未知的诊断类型：' + $Mode + '（可选 ping / tcping / http / trace / dns / port / ssl / header / conn / lan / mtu / hijack）')
             return $o
         }
     }
@@ -3481,6 +3622,45 @@ function Show-MainWindow {
     }
 
 
+    # 修 bug（v1.11.5 补）：按钮禁用后由系统画灰、ForeColor 不起作用 →「执行中…」看不清。
+    # 改为不禁用按钮，用忙标记防重入，运行中把底色换成亮蓝、字换成近白色，保证读得清。
+    $Script:BusyTable = @{}
+
+    function Enter-Busy {
+        param($Btn, [string]$Cap)
+        if ($null -eq $Btn) { return $false }
+        $k = [string]$Btn.Tag + '|' + [string]$Btn.GetHashCode()
+        if ($Script:BusyTable.ContainsKey($Btn)) { return $false }
+        $Script:BusyTable[$Btn] = @{
+            Bg = $Btn.BackColor
+            Fg = $Btn.ForeColor
+            Bd = $Btn.FlatAppearance.BorderColor
+            Cursor = $Btn.Cursor
+        }
+        $Btn.BackColor = [System.Drawing.Color]::FromArgb(30, 58, 95)
+        $Btn.ForeColor = [System.Drawing.Color]::FromArgb(191, 219, 254)
+        $Btn.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(59, 130, 246)
+        $Btn.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $Btn.Text = '执行中…'
+        [System.Windows.Forms.Application]::DoEvents()
+        return $true
+    }
+
+    function Exit-Busy {
+        param($Btn, [string]$Cap)
+        if ($null -eq $Btn) { return }
+        if ($Script:BusyTable.ContainsKey($Btn)) {
+            $sv = $Script:BusyTable[$Btn]
+            $Btn.BackColor = $sv.Bg
+            $Btn.ForeColor = $sv.Fg
+            $Btn.FlatAppearance.BorderColor = $sv.Bd
+            $Btn.Cursor = $sv.Cursor
+            $Script:BusyTable.Remove($Btn)
+        }
+        $Btn.Text = $Cap
+    }
+
+
     if (-not ('DarkShellForm' -as [type])) {
         Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
@@ -4586,7 +4766,8 @@ public class LdClip2 {
         @('header', 'HTTP 头'),
         @('conn', '本机连接'),
         @('lan', '内网扫描'),
-        @('mtu', 'MTU 探测')
+        @('mtu', 'MTU 探测'),
+        @('hijack', '域名劫持')
     )
     $di = 0
     foreach ($d in $diagToolDef) {
@@ -4606,7 +4787,8 @@ public class LdClip2 {
         $tb.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
         $tb.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
         $tb.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
-        $tb.FlatAppearance.BorderSize = 0
+        $tb.FlatAppearance.BorderSize = 1
+        $tb.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(38, 43, 53)
         $tb.Padding = New-Object System.Windows.Forms.Padding(0)
         $tb.Add_Click({ Set-DiagMode ([string]$this.Tag) })
         $Script:DiagBtns[$d[0]] = $tb
@@ -4631,6 +4813,10 @@ public class LdClip2 {
     $tbTarget.Location = New-Object System.Drawing.Point(56, 88)
     $tbTarget.Size = New-Object System.Drawing.Size(248, 26)
     $tbTarget.Text = 'live.douyin.com'
+    $tbTarget.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $tbTarget.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $tbTarget.BorderStyle = 'FixedSingle'
+    $tbTarget.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
     $diagTop.Controls.Add($tbTarget)
 
     New-DiagLabel '端口' 314 92
@@ -4638,6 +4824,11 @@ public class LdClip2 {
     $tbPort.Location = New-Object System.Drawing.Point(352, 88)
     $tbPort.Size = New-Object System.Drawing.Size(52, 26)
     $tbPort.Text = '443'
+    $tbPort.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $tbPort.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $tbPort.BorderStyle = 'FixedSingle'
+    $tbPort.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $tbPort.TextAlign = 'Center'
     $diagTop.Controls.Add($tbPort)
 
     New-DiagLabel '次数' 414 92
@@ -4645,12 +4836,22 @@ public class LdClip2 {
     $tbCount.Location = New-Object System.Drawing.Point(452, 88)
     $tbCount.Size = New-Object System.Drawing.Size(44, 26)
     $tbCount.Text = '6'
+    $tbCount.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $tbCount.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $tbCount.BorderStyle = 'FixedSingle'
+    $tbCount.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $tbCount.TextAlign = 'Center'
     $diagTop.Controls.Add($tbCount)
 
     New-DiagLabel 'DNS 类型' 508 92
     $tbDtype = New-Object System.Windows.Forms.TextBox
     $tbDtype.Location = New-Object System.Drawing.Point(578, 88)
     $tbDtype.Size = New-Object System.Drawing.Size(84, 26)
+    $tbDtype.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+    $tbDtype.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $tbDtype.BorderStyle = 'FixedSingle'
+    $tbDtype.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+    $tbDtype.TextAlign = 'Center'
     $diagTop.Controls.Add($tbDtype)
 
     $btnDiagRun = New-Object System.Windows.Forms.Button
@@ -4689,27 +4890,28 @@ public class LdClip2 {
                 $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
             }
         }
-        $tbTarget.Enabled = $true
-        $tbPort.Enabled = $false
-        $tbCount.Enabled = $false
-        $tbDtype.Enabled = $false
+        $tbTarget.ReadOnly = $false
+        $tbPort.ReadOnly = $true
+        $tbCount.ReadOnly = $true
+        $tbDtype.ReadOnly = $true
         foreach ($tbn in @($tbTarget, $tbPort, $tbCount, $tbDtype)) {
-            $tbn.BackColor = [System.Drawing.Color]::White
+            $tbn.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+            $tbn.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
         }
         $hintText = ''
         switch ($Mode) {
             'ping' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 if (-not $tbCount.Text) { $tbCount.Text = '6' }
-                $tbCount.Enabled = $true
+                $tbCount.ReadOnly = $false
                 $hintText = 'Ping：发几个 ICMP 包看丢包率和延迟抖动，最直观的「这条线稳不稳」'
             }
             'tcping' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 if (-not $tbPort.Text) { $tbPort.Text = '443' }
                 if (-not $tbCount.Text) { $tbCount.Text = '6' }
-                $tbPort.Enabled = $true
-                $tbCount.Enabled = $true
+                $tbPort.ReadOnly = $false
+                $tbCount.ReadOnly = $false
                 $hintText = 'TCPing：直接测端口通不通、握手多久。推流口填 1935，网页/后台填 443'
             }
             'http' {
@@ -4719,48 +4921,61 @@ public class LdClip2 {
             'trace' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 $tbCount.Text = '3'
-                $tbCount.Enabled = $true
+                $tbCount.ReadOnly = $false
                 $hintText = '路由追踪：逐跳看哪一段开始慢。次数是每跳发几个包（3 个就够，最多 8）'
             }
             'dns' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
-                $tbDtype.Enabled = $true
+                $tbDtype.ReadOnly = $false
                 $hintText = 'DNS 记录：留空查全部（A / AAAA / CNAME / MX / TXT / NS），也可只填 A 或 MX'
             }
             'port' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 $tbPort.Text = ''
-                $tbPort.Enabled = $true
+                $tbPort.ReadOnly = $false
                 $hintText = '端口扫描：端口留空就扫 20 个常用端口（80/443/1935/445 等），只填一个就只测那一个'
             }
             'ssl' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 $tbPort.Text = '443'
-                $tbPort.Enabled = $true
+                $tbPort.ReadOnly = $false
                 $hintText = 'SSL 证书：看证书发给谁、什么时候到期、域名对不对得上、系统信不信任它'
             }
             'header' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -eq 'live.douyin.com') { $tbTarget.Text = 'https://live.douyin.com/' }
                 $tbPort.Text = ''
-                $tbPort.Enabled = $true
+                $tbPort.ReadOnly = $false
                 $hintText = 'HTTP 头：看状态码、跳转到哪、服务端是谁、走的哪家 CDN（查打不开 / 被劫持）'
             }
             'conn' {
-                $tbTarget.Enabled = $false
+                $tbTarget.ReadOnly = $true
                 $hintText = '本机连接：谁在连、连到哪个 IP、哪个进程占着端口。不用填目标，直接点开始'
             }
             'lan' {
-                $tbTarget.Enabled = $false
+                $tbTarget.ReadOnly = $true
                 $hintText = '内网扫描：扫本网段在线设备与 MAC，查 IP 冲突、陌生设备、ARP 异常。约 3 秒'
             }
             'mtu' {
                 if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
                 $hintText = 'MTU 探测：二分找最大不分片包，约 20 秒。大包过不去时表现为「网页能开、推流卡」'
             }
+            'hijack' {
+                if (-not $tbTarget.Text -or $tbTarget.Text -like 'https://*') { $tbTarget.Text = 'live.douyin.com' }
+                $tbPort.Text = ''
+                $tbCount.Text = ''
+                $tbDtype.Text = ''
+                $hintText = '域名劫持：hosts 写死、本机 DNS 与公共 DNS 对不上、HTTP 被跳到陌生站点，三条一起查；填一个域名即可'
+            }
         }
         $lblDiagHint.Text = $hintText
         foreach ($tbn in @($tbTarget, $tbPort, $tbCount, $tbDtype)) {
-            if (-not $tbn.Enabled) { $tbn.BackColor = [System.Drawing.Color]::FromArgb(36, 41, 51) }
+            if ($tbn.ReadOnly) {
+                $tbn.BackColor = [System.Drawing.Color]::FromArgb(30, 34, 42)
+                $tbn.ForeColor = [System.Drawing.Color]::FromArgb(150, 158, 172)
+            } else {
+                $tbn.BackColor = [System.Drawing.Color]::FromArgb(23, 26, 33)
+                $tbn.ForeColor = [System.Drawing.Color]::FromArgb(230, 233, 239)
+            }
         }
         # 修 bug（v1.2.1）：切到下一个工具时，把上一次的结果清掉，
         # 否则下面还挂着上一个工具的输出，看着像「点了没反应、还停在原来那页」
@@ -5262,9 +5477,7 @@ public class LdClip2 {
         }
         $btn = $Script:FixBtnMap[$Key]
         $cap = [string]$btn.Text
-        $btn.Enabled = $false
-        $btn.Text = '执行中…'
-        [System.Windows.Forms.Application]::DoEvents()
+        if (-not (Enter-Busy $btn $cap)) { return }
         Add-FixText ('▶ ' + $t.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
         Add-FixText ('   实际执行：' + $t.Hint + "`r`n") $C2
         try {
@@ -5274,8 +5487,7 @@ public class LdClip2 {
         } catch {
             Add-FixText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
         } finally {
-            $btn.Enabled = $true
-            $btn.Text = $cap
+            Exit-Busy $btn $cap
         }
         Add-FixText "`r`n"
     }
@@ -5403,7 +5615,7 @@ public class LdClip2 {
             try { if ($tbCount.Text.Trim()) { $count = [int]$tbCount.Text.Trim() } } catch { $count = 0 }
             $dtype = $tbDtype.Text
 
-            $btnDiagRun.Enabled = $false
+            if (-not (Enter-Busy $btnDiagRun '开始测试')) { return }
             $btnDiagRun.Text = '测试中…'
             $btnDiagCopy.Text = '复制结果'
             $diagOut.Clear()
@@ -5423,8 +5635,7 @@ public class LdClip2 {
             } catch {
                 $diagOut.AppendText("`r`n测试出错：" + $_.Exception.Message + "`r`n")
             } finally {
-                $btnDiagRun.Enabled = $true
-                $btnDiagRun.Text = '开始测试'
+                Exit-Busy $btnDiagRun '开始测试'
             }
         })
 
@@ -5986,9 +6197,7 @@ public class LdClip2 {
         }
         $pb = $Script:PrintBtnMap[$Key]
         $pcap = [string]$pb.Text
-        $pb.Enabled = $false
-        $pb.Text = '执行中…'
-        [System.Windows.Forms.Application]::DoEvents()
+        if (-not (Enter-Busy $pb $pcap)) { return }
         Add-PrintText ('▶ ' + $pt.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
         Add-PrintText ('   实际执行：' + $pt.Hint + "`r`n") $C2
         try {
@@ -5997,8 +6206,7 @@ public class LdClip2 {
         } catch {
             Add-PrintText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
         } finally {
-            $pb.Enabled = $true
-            $pb.Text = $pcap
+            Exit-Busy $pb $pcap
         }
         Add-PrintText "`r`n"
     }
@@ -6795,10 +7003,8 @@ public class LdClip2 {
 
         # 体检类：跑 Repair-Diag，按 Key 取本项结论
         if (-not $Script:RepairFix.Contains($Key)) {
-            $pb.Enabled = $false
             $cap0 = [string]$pb.Text
-            $pb.Text = '体检中…'
-            [System.Windows.Forms.Application]::DoEvents()
+            if (-not (Enter-Busy $pb '体检中…')) { return }
             if ($Key -eq 'diagall') { Add-RepairText ('▶ 系统修复体检　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1 }
             else { Add-RepairText ('▶ 体检：' + [string]$Script:RepairCheckTools[$Key] + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1 }
             try {
@@ -6824,8 +7030,7 @@ public class LdClip2 {
             } catch {
                 Add-RepairText ('  ✗ 执行出错：' + $_.Exception.Message + "`r`n`r`n") $C4
             } finally {
-                $pb.Enabled = $true
-                $pb.Text = $cap0
+                Exit-Busy $pb $cap0
                 [System.Windows.Forms.Application]::DoEvents()
             }
             return
@@ -6846,9 +7051,7 @@ public class LdClip2 {
             }
         }
         $cap0 = [string]$pb.Text
-        $pb.Enabled = $false
-        $pb.Text = '执行中…'
-        [System.Windows.Forms.Application]::DoEvents()
+        if (-not (Enter-Busy $pb $cap0)) { return }
         Add-RepairText ('▶ ' + $rt.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
         Add-RepairText ('   实际执行：' + $rt.Hint + "`r`n") $C2
         try {
@@ -6861,8 +7064,7 @@ public class LdClip2 {
         } catch {
             Add-RepairText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
         } finally {
-            $pb.Enabled = $true
-            $pb.Text = $cap0
+            Exit-Busy $pb $cap0
             [System.Windows.Forms.Application]::DoEvents()
         }
         Add-RepairText ("`r`n") $null
@@ -7798,8 +8000,7 @@ public static class AudioProbe {
         }
         $sb = $Script:SndBtnMap[$Key]
         $scap = [string]$sb.Text
-        $sb.Enabled = $false
-        $sb.Text = '执行中…'
+        if (-not (Enter-Busy $sb $scap)) { return }
         $Script:SndBusy = $true
         [System.Windows.Forms.Application]::DoEvents()
         Add-SndText ('▶ ' + $st.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
@@ -7810,8 +8011,7 @@ public static class AudioProbe {
         } catch {
             Add-SndText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
         } finally {
-            $sb.Enabled = $true
-            $sb.Text = $scap
+            Exit-Busy $sb $scap
             $Script:SndBusy = $false
         }
         Add-SndText "`r`n"
@@ -8628,9 +8828,7 @@ public static class AudioProbe {
         $cb = $Script:CleanBtnMap[$Key]
         if ($cb -eq $null) { return }
         $ccap = [string]$cb.Text
-        $cb.Enabled = $false
-        $cb.Text = '执行中…'
-        [System.Windows.Forms.Application]::DoEvents()
+        if (-not (Enter-Busy $cb $ccap)) { return }
         Add-CleanText ('▶ ' + $ct.Name + '　' + (Get-Date).ToString('HH:mm:ss') + "`r`n") $C1
         Add-CleanText ('   实际执行：' + $ct.Hint + "`r`n") $C2
         $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -8645,8 +8843,7 @@ public static class AudioProbe {
             Add-CleanText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n") $C4
         } finally {
             $sw.Stop()
-            $cb.Enabled = $true
-            $cb.Text = $ccap
+            Exit-Busy $cb $ccap
         }
         Add-CleanText ('   用时 ' + [int]$sw.Elapsed.TotalSeconds + ' 秒' + "`r`n`r`n") $C2
     }
@@ -9543,8 +9740,7 @@ public static class AudioProbe {
         $b = $Script:SwBtnMap[$Key]
         if ($b -eq $null) { return }
         $cap = [string]$b.Text
-        $b.Enabled = $false
-        $b.Text = '执行中…'
+        if (-not (Enter-Busy $b $cap)) { return }
         $sww = [Diagnostics.Stopwatch]::StartNew()
         [System.Windows.Forms.Application]::DoEvents()
         try {
@@ -9560,8 +9756,7 @@ public static class AudioProbe {
             Add-SwText ('   ✗ 执行出错：' + $_.Exception.Message + "`r`n`r`n") $C4
         } finally {
             $sww.Stop()
-            $b.Enabled = $true
-            $b.Text = $cap
+            Exit-Busy $b $cap
         }
         Add-SwText ('   用时 ' + [string][int]$sww.Elapsed.TotalSeconds + ' 秒' + "`r`n`r`n") $C2
     }
@@ -10063,9 +10258,8 @@ public static class AudioProbe {
         }
         $b2.Add_Click({
             $act = [string]$this.Tag
-            $this.Enabled = $false
             $old = $this.Text
-            $this.Text = '执行中…'
+            if (-not (Enter-Busy $this $old)) { return }
             try {
                 switch ($act) {
                     'check' { Invoke-UpdCheck }
@@ -10081,8 +10275,7 @@ public static class AudioProbe {
             } catch {
                 Add-UpdText ('   执行异常：' + $_.Exception.Message + "`r`n") ([System.Drawing.Color]::FromArgb(239, 107, 107))
             } finally {
-                $this.Text = $old
-                $this.Enabled = $true
+                Exit-Busy $this $old
             }
         })
         $updGrid.Controls.Add($b2, ($ui2 % 3), [int][Math]::Floor($ui2 / 3))
@@ -10192,7 +10385,7 @@ public static class AudioProbe {
         Set-NavActive $btnDiag
         if ($diagOut.TextLength -eq 0) {
             Set-DiagMode $Script:DiagMode -Silent
-            $diagOut.AppendText('诊断修复：上面选一个工具，填好目标，点「开始测试」。共 11 个工具：' + "`r`n`r`n")
+            $diagOut.AppendText('诊断修复：上面选一个工具，填好目标，点「开始测试」。共 12 个工具：' + "`r`n`r`n")
             $diagOut.AppendText('  在线 Ping      → 丢包率、平均延迟、抖动（判断这条线稳不稳）' + "`r`n")
             $diagOut.AppendText('  在线 TCPing   → 端口通不通、握手多久（推流口 1935 / 网页 443 最常用）' + "`r`n")
             $diagOut.AppendText('  网站测速       → DNS / TCP / TLS / 首字节 / 下载速度分开计时' + "`r`n")
@@ -10204,6 +10397,7 @@ public static class AudioProbe {
             $diagOut.AppendText('  本机连接       → 谁在连、连到哪个 IP、哪个进程占端口（查推流走错线路）' + "`r`n")
             $diagOut.AppendText('  内网扫描       → 本网段在线设备与 MAC（查 IP 冲突、陌生设备蹭网）' + "`r`n")
             $diagOut.AppendText('  MTU 探测       → 找最大不分片包（大包过不去会「网页能开、推流卡」）' + "`r`n")
+            $diagOut.AppendText('  域名劫持       → hosts 写死、本机 DNS 与公共 DNS 对照、HTTP 跳转陌生站点一起查' + "`r`n")
         }
     }
 

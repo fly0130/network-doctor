@@ -1,10 +1,10 @@
 {
-  "version": "1.11.5",
-  "date": "2026-12-09",
-  "notes": "v1.11.5 收尾（不加版本号）：按钮配色与排位做成全局规则——深灰只读 / 绿安全 / 红 ⚠ 三档，同色连成一片且一律压在末尾、红永远最后；系统修复、网络修复工具、共享打印、声卡检测、C 盘清理、软件卸载、检查更新七个按钮页全部改用同一套色板和同一个 Get-ColorPackPos 排位函数，不再各页各写一套。",
+  "version": "1.12.0",
+  "date": "2026-12-18",
+  "notes": "v1.12.0：诊断修复新增「域名劫持」工具——对照本机 DNS 与阿里/腾讯公共 DNS 的解析结果，检查 hosts 写死、DNS 解析被污染、HTTP 被跳转到陌生站点；同时并入上一轮未打包的 UI 修补（输入框深底亮字、执行中按钮不再被禁用态画灰、延迟页标签按钮与全站统一边框）。",
   "ps1_file": "LiveDoctor.ps1",
-  "ps1_sha256": "CDBE19B1FF971BB3F8268EECF63ECEB80B2B9A4623F796E1165556534A24FEA9",
+  "ps1_sha256": "FDD3DD9E9C92C728858738BB21B52C07DAE925539B4D56DF46DEEE3E929A4524",
   "exe_name": "CNTR.exe",
-  "exe_version": "1.11.5.0",
+  "exe_version": "1.12.0.0",
   "repo_url": "https://github.com/fly0130/network-doctor"
 }
